@@ -14,6 +14,7 @@ import { parseStartDate } from './startDate';
 import { parseDurationDays, type ProgramRuleViolation } from './rules';
 import type { ProgramStats, ProgressView } from './progress';
 import type { DocumentData } from 'firebase-admin/firestore';
+import { currentStreakOf } from '../streak/streak.rules';
 
 function sendRuleViolation(res: Response, { status, code, message }: ProgramRuleViolation) {
     return res.status(status).json({ success: false, message, code });
@@ -567,7 +568,7 @@ class ProgramController {
                         profilePictureUrl: userData.profilePictureUrl || null,
                     },
                     personalStats: {
-                        currentStreak: userData.statsSummary?.currentStreak || 0,
+                        currentStreak: currentStreakOf(userData.statsSummary, userData.timezone),
                         longestStreak: userData.statsSummary?.longestStreak || 0,
                     },
                     programStats,

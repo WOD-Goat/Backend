@@ -7,6 +7,7 @@ import { FieldValue } from 'firebase-admin/firestore';
 import WorkoutController from '../workout/controller';
 import { StreakService } from '../streak/streak.service';
 import Expo from 'expo-server-sdk';
+import { currentStreakOf } from '../streak/streak.rules';
 
 const expo = new Expo();
 
@@ -1325,7 +1326,7 @@ class GroupController {
                         profilePictureUrl: userData.profilePictureUrl || null,
                     },
                     personalStats: {
-                        currentStreak: userData.statsSummary?.currentStreak || 0,
+                        currentStreak: currentStreakOf(userData.statsSummary, userData.timezone),
                         longestStreak: userData.statsSummary?.longestStreak || 0,
                     },
                     groupStats: {

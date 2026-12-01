@@ -1,4 +1,5 @@
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
+import { MAX_GAP_DAYS } from "./streak.rules";
 
 const db = getFirestore();
 
@@ -45,9 +46,9 @@ export class StreakService {
       if (lastWorkoutDay) {
         const diff = this.diffInDays(lastWorkoutDay, workoutDay);
 
-        if (diff === 1 || diff === 2) {
+        if (diff >= 1 && diff <= MAX_GAP_DAYS) {
           newStreak = (stats.currentStreak || 0) + 1;
-        } else if (diff > 2) {
+        } else if (diff > MAX_GAP_DAYS) {
           newStreak = 1;
         } else {
           // Old backfilled workout → ignore
@@ -109,9 +110,9 @@ export class StreakService {
       if (lastWorkoutDay) {
         const diff = this.diffInDays(lastWorkoutDay, workoutDay);
 
-        if (diff === 1 || diff === 2) {
+        if (diff >= 1 && diff <= MAX_GAP_DAYS) {
           newStreak = (stats.currentStreak || 0) + 1;
-        } else if (diff > 2) {
+        } else if (diff > MAX_GAP_DAYS) {
           newStreak = 1;
         } else {
           // Old backfilled workout → ignore

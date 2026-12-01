@@ -9,6 +9,7 @@ import {
   generateRefreshToken,
 } from "../../utils/tokenUtils";
 import { firestore } from "../../config/firebase";
+import { withCurrentStreak } from "../streak/streak.rules";
 
 async function checkCoachSubscriptionExpiry(user: User): Promise<void> {
   if (
@@ -190,7 +191,7 @@ class UserController {
           name: user.name,
           nickname: user.nickname,
           profilePictureUrl: user.profilePictureUrl,
-          statsSummary: user.statsSummary,
+          statsSummary: withCurrentStreak(user.statsSummary, user.timezone),
           isEmailVerified: user.isEmailVerified,
           createdAt: user.createdAt,
           userType: user.userType,
@@ -235,7 +236,7 @@ class UserController {
           nickname: user.nickname,
           isEmailVerified: user.isEmailVerified,
           profilePictureUrl: user.profilePictureUrl,
-          statsSummary: user.statsSummary,
+          statsSummary: withCurrentStreak(user.statsSummary, user.timezone),
           createdAt: user.createdAt,
           updatedAt: user.updatedAt,
           subscription: user.subscription ?? null,
@@ -300,7 +301,7 @@ class UserController {
           nickname: user.nickname,
           isEmailVerified: user.isEmailVerified,
           profilePictureUrl: user.profilePictureUrl,
-          statsSummary: user.statsSummary,
+          statsSummary: withCurrentStreak(user.statsSummary, user.timezone),
           updatedAt: user.updatedAt,
         },
       });
@@ -333,7 +334,7 @@ class UserController {
           name: user.name,
           nickname: user.nickname,
           profilePictureUrl: user.profilePictureUrl,
-          statsSummary: user.statsSummary,
+          statsSummary: withCurrentStreak(user.statsSummary, user.timezone),
           createdAt: user.createdAt,
         })),
       });
@@ -378,7 +379,7 @@ class UserController {
           name: user.name,
           nickname: user.nickname,
           profilePictureUrl: user.profilePictureUrl,
-          statsSummary: user.statsSummary,
+          statsSummary: withCurrentStreak(user.statsSummary, user.timezone),
           isEmailVerified: user.isEmailVerified,
         },
       });
@@ -511,7 +512,7 @@ class UserController {
           name: user.name,
           nickname: user.nickname,
           profilePictureUrl: user.profilePictureUrl,
-          statsSummary: user.statsSummary,
+          statsSummary: withCurrentStreak(user.statsSummary, user.timezone),
           isEmailVerified: user.isEmailVerified,
           createdAt: user.createdAt,
           subscription: user.subscription ?? null,

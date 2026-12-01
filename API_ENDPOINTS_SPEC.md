@@ -189,6 +189,10 @@ The system supports the following tracking types for exercises:
 }
 ```
 
+### Streak rules
+- A workout continues the streak when it is at most 3 days after the previous one (2 rest days in a row), counted in the athlete's timezone. A larger gap starts again at 1.
+- Responses that return a user's `currentStreak` (login, token refresh, profile, user lists, coach members, group and program member stats, admin user list) return `0` once more than 3 days have passed since `lastWorkoutDate`, even before the nightly job has rewritten the stored value.
+
 ### 6. Update Stats Summary
 - **PUT** `/api/users/stats`
 - **Auth**: Required

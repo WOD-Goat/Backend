@@ -44,6 +44,7 @@ import {
   strengthWorkouts,
   type DemoWorkoutContent,
 } from './content';
+import { MAX_GAP_DAYS } from '../../modules/streak/streak.rules';
 
 export const DEMO_PASSWORD = 'StagingDemo#2026'; // obviously fake, staging only
 export const DEMO_EMAIL_DOMAIN = 'wodgoat-demo.test';
@@ -284,7 +285,7 @@ function recordStreak(athlete: Athlete, date: string): void {
   const last = athlete.lastWorkoutDay;
   if (last === date) return;
   const gap = last === null ? null : daysBetweenLocalDates(last, date);
-  athlete.streak = gap === 1 || gap === 2 ? athlete.streak + 1 : 1;
+  athlete.streak = gap !== null && gap <= MAX_GAP_DAYS ? athlete.streak + 1 : 1;
   athlete.longestStreak = Math.max(athlete.longestStreak, athlete.streak);
   athlete.lastWorkoutDay = date;
 }
@@ -449,7 +450,7 @@ function athleteUser(athlete: Athlete, today: string): DemoUser {
   const { uid, email, name, lastWorkoutDay } = athlete;
   const base = registeredUser(uid, name, email, athlete.createdAt);
   // The nightly job resets a streak whose last workout is 3 or more days old.
-  const broken = lastWorkoutDay !== null && daysBetweenLocalDates(lastWorkoutDay, today) >= 3;
+  const broken = lastWorkoutDay !== null && daysBetweenLocalDates(lastWorkoutDay, today) > MAX_GAP_DAYS;
   const doc: DocData = {
     ...base,
     statsSummary: {

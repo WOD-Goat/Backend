@@ -21,6 +21,7 @@ const extra = {
   email: `${LEAK}@example.com`,
   phoneNumber: LEAK,
   expoPushToken: LEAK,
+  expoPushTokenUpdatedAt: LEAK,
   refreshTokens: [{ token: LEAK }],
   profilePictureUrl: LEAK,
   userProfilePictureUrl: LEAK,

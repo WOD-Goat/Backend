@@ -185,13 +185,31 @@ class AdminController {
   //   cursor  — last doc ID from previous page (omit for first page)
   //   plan    — filter: free | athlete_pro | coach
   //   search  — substring match on name or email (scans up to 500 docs, no cursor)
+  //   email   — exact stored email, over all users; the other params are ignored
   static async listUsers(req: Request, res: Response): Promise<void> {
     try {
-      const { search, plan, limit = '20', cursor } = req.query;
+      const { search, plan, limit = '20', cursor, email } = req.query;
       const limitNum = Math.min(100, Math.max(1, parseInt(limit as string, 10) || 20));
 
       const FIELDS = ['name', 'email', 'userType', 'coachStatus', 'subscription',
                       'coachApplication', 'coachSubscription', 'suspended', 'createdAt', 'statsSummary'];
+
+      // --- Exact email lookup: emails are stored as typed at registration ---
+      if (email !== undefined) {
+        const exact = typeof email === 'string' ? email.trim() : '';
+        if (!exact) {
+          res.status(400).json({ success: false, message: 'email must be a non-empty string' });
+          return;
+        }
+        const snap = await firestore.collection('users').where('email', '==', exact)
+          .select(...FIELDS).get();
+        res.status(200).json({
+          success: true,
+          total: snap.docs.length,
+          users: snap.docs.map((d) => AdminController.formatUser({ uid: d.id, ...d.data() })),
+        });
+        return;
+      }
 
       // --- Search path: Firestore can't filter by substring, so scan up to 200 docs ---
       // Returns all matches in one shot (no cursor); admin refines search to narrow results.
@@ -313,7 +331,8 @@ class AdminController {
   // Body fields:
   //   suspended: boolean                                    — suspend or unsuspend
   //   grantSubscription: { tier: string, expiresAt: string } — manually grant a paid tier
-  //   revokeSubscription: true                              — cancel active subscription
+  //   revokeSubscription: true                              — cancel the stored subscription and end it now
+  //                                                           (not allowed together with grantSubscription)
   //   userType: 'athlete' | 'coach'                        — change role
   static async updateUser(req: Request, res: Response): Promise<void> {
     try {
@@ -336,6 +355,11 @@ class AdminController {
         updates.coachStatus = coachStatus;
       }
 
+      if (grantSubscription !== undefined && revokeSubscription === true) {
+        res.status(400).json({ success: false, message: 'grantSubscription and revokeSubscription cannot be used together' });
+        return;
+      }
+
       if (grantSubscription !== undefined) {
         const { tier, expiresAt } = grantSubscription;
         if (!tier || !expiresAt) {
@@ -356,9 +380,15 @@ class AdminController {
         } as SubscriptionData;
       }
 
-      if (revokeSubscription === true) {
+      // Without a stored subscription there is nothing to revoke, and dotted
+      // updates would create a partial one.
+      const storedSubscription: unknown = doc.data()?.subscription;
+      if (revokeSubscription === true && storedSubscription && typeof storedSubscription === 'object') {
+        const revokedAt = new Date().toISOString();
         updates['subscription.status'] = 'cancelled';
-        updates['subscription.updatedAt'] = new Date().toISOString();
+        // A cancelled subscription counts as active until it expires, so it ends now.
+        updates['subscription.expiresAt'] = revokedAt;
+        updates['subscription.updatedAt'] = revokedAt;
       }
 
       if (userType === 'athlete' || userType === 'coach') {
@@ -396,7 +426,7 @@ class AdminController {
         updates['coachSubscription.maxAthletes'] = coachSubscriptionMaxAthletes;
       }
 
-      if (Object.keys(updates).length === 1) {
+      if (Object.keys(updates).length === 1 && revokeSubscription !== true) {
         res.status(400).json({ success: false, message: 'No valid fields to update' });
         return;
       }
@@ -585,7 +615,8 @@ class AdminController {
   // Note: uses Expo push (not FCM topics) — no mobile-side topic subscription required.
   static async broadcastNotification(req: AdminRequest, res: Response): Promise<void> {
     try {
-      const { title, body, target = 'all', deepLink } = req.body;
+      // `target` has no default: a missing one is rejected, never read as 'all'.
+      const { title, body, target, deepLink } = req.body;
 
       if (!title || !body) {
         res.status(400).json({ success: false, message: 'title and body are required' });

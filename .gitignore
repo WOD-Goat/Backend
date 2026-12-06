@@ -4,6 +4,10 @@ dist/
 .vercel
 .claude/
 
+# Firebase CLI debug logs (firebase-debug.log, firestore-debug.log, ...)
+*-debug.log
+*-debug.*.log
+
 # service account keys (keep them outside the repo; the migration scripts refuse keys inside it)
 *firebase-adminsdk*.json
 *serviceAccount*.json

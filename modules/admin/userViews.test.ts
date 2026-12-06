@@ -17,6 +17,7 @@ const stored = {
   statsSummary: { completedWorkouts: 3 },
   refreshTokens: [{ token: 'secret-refresh', expiry: '2027-01-01T00:00:00.000Z' }],
   expoPushToken: 'ExponentPushToken[secret-push]',
+  expoPushTokenUpdatedAt: 'secret-push-time',
   timezone: 'Africa/Cairo',
   groupMemberships: { g1: { name: 'G' } },
   somethingAddedLater: 'secret-future',

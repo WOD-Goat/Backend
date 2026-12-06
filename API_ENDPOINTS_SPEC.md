@@ -220,7 +220,13 @@ The system supports the following tracking types for exercises:
 ### 7. Logout
 - **POST** `/api/users/logout`
 - **Auth**: Required
-- **Input**: None
+- **Input** (JSON body; the field is optional):
+```json
+{
+  "refreshToken": "jwt_refresh_token"
+}
+```
+- With `refreshToken` only that session's refresh token is removed. Without it every refresh token of the user is removed. Send a JSON body even without the field (`{}`): a request with no body currently gets `500`.
 - **Output** (200):
 ```json
 {
@@ -228,6 +234,8 @@ The system supports the following tracking types for exercises:
   "message": "Logged out successfully"
 }
 ```
+- **Errors**: `401` (missing or invalid access token); `500` `{ "success": false, "message": "<error text, or Logout failed>" }`
+- Logout also removes the user's stored push token (see Notification Endpoints) when every session ends (no `refreshToken`) or when `refreshToken` is one of the caller's stored ones, expired or not. With any other value no session and no push token is removed, and the response is still `200`. A user has one push token, so it is removed even if another device of the same user registered it.
 
 ### 8. Get All Users
 - **GET** `/api/users?limit=50&startAfter=userId`
@@ -1568,9 +1576,91 @@ Program edit locks: "someone has joined" means the program doc carries the perma
 
 ---
 
+## 🔔 NOTIFICATION ENDPOINTS (`/api/notifications`)
+
+A user has at most one push token (an Expo push token). It is never returned by any endpoint. Admin sending is under Admin Notification Endpoints.
+
+### 1. Register Push Token
+- **POST** `/api/notifications/token`
+- **Auth**: Required
+- **Input**:
+```json
+{
+  "token": "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]"
+}
+```
+- **Required**: `token`, a string in Expo push token format
+- Stores the token on the caller, replacing any previous one, and records when (`expoPushTokenUpdatedAt`, never returned). In the same transaction the token is removed from every other user that holds it (at most 499 per call; any beyond that are removed by later registrations).
+- **Output** (200):
+```json
+{
+  "success": true,
+  "message": "Push token registered successfully"
+}
+```
+- **Errors**: `400` `token is required` (missing or not a string); `400` `Invalid Expo push token format`; `401` (missing or invalid access token); `500` `{ "success": false, "message": "<error text>" }`
+- If the caller's user record does not exist the answer is `500` and nothing changes.
+
+### 2. Remove Push Token
+- **DELETE** `/api/notifications/token`
+- **Auth**: Required
+- **Input**: None
+- Removes the caller's stored token, whatever device it belongs to. Succeeds when there is none.
+- **Output** (200):
+```json
+{
+  "success": true,
+  "message": "Push token removed successfully"
+}
+```
+- **Errors**: `401` (missing or invalid access token); `500` `{ "success": false, "message": "<error text>" }`
+
+---
+
 ## 🛠 ADMIN USER ENDPOINTS (`/api/admin`)
 
 Auth as in the conventions of the admin program endpoints below.
+
+### List Users
+- **GET** `/api/admin/users`
+- **Query** (all optional):
+  - `limit` (default 20, 1-100)
+  - `cursor` (a user id returned as `nextCursor`)
+  - `plan`: `free` (no subscription with status `active`), `athlete_pro` (subscription status `active`, entitlements not checked) or `coach` (`userType` is `coach`); any other value is ignored
+  - `search`: case-insensitive substring of `name` or `email`, at least 3 characters
+  - `email`: exact email lookup, see below
+- **Output** (200), without `search` and without `plan=free`: newest first (`createdAt` desc), paginated
+```json
+{
+  "success": true,
+  "users": [
+    {
+      "uid": "firebase_user_id",
+      "name": "John Doe",
+      "email": "user@example.com",
+      "userType": "athlete",
+      "coachStatus": null,
+      "subscription": null,
+      "coachApplication": null,
+      "coachSubscription": null,
+      "suspended": false,
+      "createdAt": { "_seconds": 1767225600, "_nanoseconds": 0 },
+      "statsSummary": null
+    }
+  ],
+  "total": 42,
+  "totalPages": 3,
+  "nextCursor": "last_user_id"
+}
+```
+- **Output** (200), with `search` or `plan=free`: `{ "success": true, "total": 3, "users": [ ... ] }`. There is no `totalPages` or `nextCursor`, and `limit` and `cursor` are ignored. Only the first 200 user docs (of the plan filter, for `coach` and `athlete_pro`) are scanned, so matches outside them are missed; `total` is the number of matches returned.
+- Only the fields shown are returned. Push tokens are never returned.
+- **Errors**: `400` `Search term must be at least 3 characters`; `500` `Failed to fetch users`
+- **`email`**: `GET /api/admin/users?email=user%40example.com`
+  - Returns the users whose stored `email` equals the value after trimming. It is case-sensitive, searches all users (no 200 limit) and includes suspended users. Emails are stored as typed at registration (not lowercased), so the case must match. The value must be URL encoded (an unencoded `+` is read as a space).
+  - When `email` is present, `limit`, `cursor`, `plan` and `search` are ignored.
+  - **Output** (200): the `search` shape, `{ "success": true, "total": 1, "users": [ ... ] }`. No match is `total: 0` with an empty list.
+  - **Errors**: `400` `email must be a non-empty string` (blank, or sent more than once); `500` `Failed to fetch users`
 
 ### Get User
 - **GET** `/api/admin/users/:id`
@@ -1602,9 +1692,9 @@ Auth as in the conventions of the admin program endpoints below.
 
 ## 🛠 ADMIN PROGRAM ENDPOINTS (`/api/admin`)
 
-Read-only program views for the admin web app. Only Get User (above), the program routes and the program fields of Get Stats are documented here; the other `/api/admin` routes are not yet in this spec.
+Read-only program views for the admin web app. Only List Users and Get User (above), the program routes, the program fields of Get Stats and the notification routes (below) are documented here; the other `/api/admin` routes are not yet in this spec.
 
-Conventions:
+Conventions (the notification routes below share **Auth** and the `500` body, and state their own rules otherwise):
 - **Auth**: admin token from `POST /api/admin/login`, sent as `Authorization: Bearer <token>`. A user access token is not accepted. Missing token is `401` `Unauthorized`; an invalid or expired token is `401` `Invalid admin token`.
 - All routes only read. Nothing is saved: no progress, seed, healed day or cache.
 - Responses list their fields explicitly. The internal program fields (`workoutDays`, `hasHadMembers`, `workoutsRevision`, `copiedFromProduction`) and other user fields (tokens, password hashes, push tokens, subscription, timezone) are never returned.
@@ -1725,6 +1815,300 @@ Conventions:
 ```
 - **Errors**: `404` `Program not found`; `500` `Failed to fetch program workouts`
 - **Notes**: Results, `submittedBy`, `createdBy` and reference links are not returned.
+
+---
+
+## 🛠 ADMIN NOTIFICATION ENDPOINTS (`/api/admin/notifications`)
+
+**Auth**: admin token, as in the conventions of the admin program endpoints. No response of any route here contains a push token.
+
+Status of this section:
+
+| Routes | Status |
+|---|---|
+| 1 Broadcast, 2 Broadcast History | Implemented |
+| 3 Create Campaign, 4 List Campaign Recipients, 5 Send, 6 Continue, 7 Get Campaign | Implemented |
+| 8 Check Delivery, 9 List Campaigns | **Planned, not yet implemented** (today they answer `404` `Route not found`) |
+
+### 1. Broadcast
+- **POST** `/api/admin/notifications/broadcast`
+- **Input**:
+```json
+{
+  "title": "New feature",
+  "body": "Open the app to try it.",
+  "target": "athlete_pro",
+  "deepLink": "optional_link"
+}
+```
+- **Required**: `title`, `body`, `target`. There is no default: a missing `target` gets the same `400` as an unknown one, and nothing is sent.
+- `target` is one of the following. Only users with a stored push token are sent to. Suspension and `coachStatus` are not checked.
+
+| `target` | Users |
+|---|---|
+| `all` | everyone |
+| `free` | no subscription with status `active` (coaches included) |
+| `athlete_pro` | subscription status `active` with the `athlete_pro` entitlement |
+| `coach` | `userType` is `coach` |
+
+- `deepLink`, when given, is sent as `data.deepLink` of the push.
+- **Output** (200):
+```json
+{
+  "success": true,
+  "result": {
+    "attempted": 120,
+    "succeeded": 118,
+    "failed": 2,
+    "invalidTokens": ["user_id"]
+  }
+}
+```
+- `invalidTokens` holds **user ids**, not tokens: users whose token Expo reported as `DeviceNotRegistered` and was removed. A token is removed only if it is still the user's current one; a user who has registered another token in the meantime keeps it and is not listed. When several users hold the same dead token, each is handled.
+- A message for which Expo returns no ticket counts as `failed`, and no token is removed for it.
+- **Errors**: `400` `title and body are required`; `400` `target must be one of: all, free, athlete_pro, coach`; `500` `Failed to send broadcast`
+- **Notes**: All messages are sent within the request. It is logged to history only on success, so after a `500` or a client timeout some messages may already have been sent. The admin web app is to move to campaigns; this route stays.
+
+### 2. Broadcast History
+- **GET** `/api/admin/notifications/history`
+- **Query**: `limit` (default 20, 1-100), `cursor` (an item id returned as `nextCursor`; unknown values are ignored)
+- **Output** (200): newest first (`sentAt` desc)
+```json
+{
+  "success": true,
+  "items": [
+    {
+      "id": "notification_doc_id",
+      "title": "New feature",
+      "body": "Open the app to try it.",
+      "target": "all",
+      "deepLink": null,
+      "sentAt": { "_seconds": 1767225600, "_nanoseconds": 0 },
+      "sentBy": "admin@example.com",
+      "recipients": 120,
+      "result": { "attempted": 120, "succeeded": 118, "failed": 2, "invalidTokens": ["user_id"] }
+    }
+  ],
+  "nextCursor": null
+}
+```
+- **Errors**: `500` `Failed to fetch notification history`
+- **Notes**: Lists broadcasts only, not campaigns. `sentAt` is the stored timestamp as is. `recipients` is `result.attempted`. `invalidTokens` holds user ids.
+
+### Campaigns
+
+A campaign is a push to an audience that is resolved and frozen first (draft), reviewed, then sent to that frozen list only. The list can shrink before sending, never grow. A draft cannot be edited and expires 15 minutes after it is created. A new review needs a new campaign.
+
+**Audience** (`audience`, required, no default):
+
+| `type` | Recipients |
+|---|---|
+| `everyone` | every user who is not suspended (includes inactive coaches and pending coach applicants) |
+| `free` | athletes without an active subscription (see below) |
+| `athlete_pro` | athletes with an active subscription that includes `athlete_pro` (see below) |
+| `coaches` | `userType` `coach`, `coachStatus` `active`, coach subscription expiry missing or in the future, not suspended |
+| `athletes` | `userType` not `coach` (missing counts as athlete), not suspended; pending coach applicants are athletes |
+| `users` | the users in `userIds` that are not suspended |
+
+**Active subscription** (for `free` and `athlete_pro`), by the stored `subscription` at the time it is checked:
+
+| `subscription` | Counts as |
+|---|---|
+| status `active` | active (`expiresAt` is not checked) |
+| status `cancelled` or `grace_period`, `expiresAt` in the future | active |
+| status `cancelled` or `grace_period`, `expiresAt` now or in the past | not active |
+| status `cancelled` or `grace_period`, `expiresAt` missing or unreadable (not a date string) | unknown |
+| any other status, including `expired` | not active |
+| no subscription | not active |
+| not an object, or no text `status` | unknown |
+
+An athlete with an unknown subscription, or an active one without the `athlete_pro` entitlement, is in neither `free` nor `athlete_pro` (still in `athletes` and `everyone`). These rules apply to campaigns only; Broadcast and List Users have their own.
+
+- Shapes: `{ "type": "everyone" }` (same for `free`, `athlete_pro`, `coaches`, `athletes`), or `{ "type": "users", "userIds": ["user_id"] }`.
+- `userIds`: 1 to 500 non-empty strings without duplicates. Blank ids and ids that cannot be a Firestore document id are rejected as `INVALID_AUDIENCE`. Every id must exist, otherwise the whole request is rejected.
+- A missing or unknown `type`, an unknown key in `audience`, or `userIds` with another type is rejected. Nothing falls back to `everyone`.
+
+**Exclusion reasons**: `no_token`, `invalid_token`, `suspended`, `coach_inactive`, `shared_device` (the token is also held by a user who is not selected or not eligible), `changed_since_preview` (found while sending: the token changed, the user left the audience, or the token became shared).
+
+**Counts** (`counts`, frozen when the draft is created):
+- `matched`: `deliverable` plus the users excluded at preview. Users outside the audience's role and subscription rules are not counted; users who fit them but are suspended or an inactive coach are counted as excluded.
+- `deliverable`: users to be sent to.
+- `devices`: distinct tokens, which is the number of messages. A device shared only by selected users gets one message.
+- `excludedByReason`: number per reason, every reason present.
+
+**Progress** (`progress`, numbers of users): `total` (equals `counts.deliverable`) = `pending` + `sent` (Expo accepted the message) + `failed` + `skipped` (`changed_since_preview`) + `unknown` (it cannot be told whether the message was sent; never re-sent).
+
+**Status**: `draft`, `sending`, `sent` (nothing left to send; some users may have `failed`, `skipped` or `unknown`). An expired draft keeps status `draft`.
+
+**Push payload**: `{ "title", "body", "sound": "default", "data": { "type": "admin_campaign", "campaignId": "..." } }`.
+
+**Errors**: `{ "success": false, "message": "<readable text>" }`, plus `code` where a code is listed below, plus any listed extra field. Clients should branch on `code`, not on `message`. Dates are ISO 8601 strings, `null` when not set. Admin token errors are `401` as above.
+
+| Code | Status | Route | Extra fields | Meaning |
+|---|---|---|---|---|
+| `INVALID_MESSAGE` | 400 | create | none | `title` or `body` missing, not a string, empty or too long |
+| `INVALID_AUDIENCE` | 400 | create | none | `audience` breaks the rules above, including more than 500 `userIds` |
+| `UNKNOWN_USERS` | 400 | create | `unknownUserIds` (string[]) | some `userIds` do not exist |
+| `TOO_MANY_RECIPIENTS` | 400 | create | none | more than 10,000 deliverable users |
+| `CAMPAIGN_NOT_DRAFT` | 409 | send | none | the campaign is already sending or sent |
+| `CAMPAIGN_EXPIRED` | 410 | send | none | the draft is older than 15 minutes |
+| `CONFIRMATION_MISMATCH` | 409 | send | none | `confirmToken` or `recipientCount` missing or not matching the draft |
+| `CAMPAIGN_NOT_SENDING` | 409 | continue | none | the campaign is a draft or already sent |
+| `TOO_EARLY` | 409 | receipts | `availableAt` (date or `null`) | sending is not finished, or finished less than 15 minutes ago |
+
+An unknown campaign id (including any value that is not alphanumeric) is `404` `Campaign not found` (no `code`).
+
+### 3. Create Campaign
+- **POST** `/api/admin/notifications/campaigns`
+- **Input**:
+```json
+{
+  "title": "New feature",
+  "body": "Open the app to try it.",
+  "audience": { "type": "users", "userIds": ["user_id_1", "user_id_2"] }
+}
+```
+- **Required**: `title` (1-65 characters), `body` (1-180 characters), both trimmed before the check and stored trimmed; `audience`
+- Sends nothing. Saves a draft with the frozen recipient list.
+- **Output** (201):
+```json
+{
+  "success": true,
+  "campaign": {
+    "id": "campaign_doc_id",
+    "status": "draft",
+    "audience": { "type": "users", "userIds": ["user_id_1", "user_id_2"] },
+    "title": "New feature",
+    "body": "Open the app to try it.",
+    "createdAt": "2026-11-29T10:00:00.000Z",
+    "expiresAt": "2026-11-29T10:15:00.000Z",
+    "confirmToken": "sha256_hex",
+    "counts": {
+      "matched": 2,
+      "deliverable": 1,
+      "devices": 1,
+      "excludedByReason": { "no_token": 1, "invalid_token": 0, "suspended": 0, "coach_inactive": 0, "shared_device": 0, "changed_since_preview": 0 }
+    },
+    "recipientsPreview": [ { "userId": "user_id_1", "name": "John Doe", "email": "user@example.com" } ],
+    "excludedPreview": [ { "userId": "user_id_2", "name": "Jane Doe", "email": "jane@example.com", "reason": "no_token" } ]
+  }
+}
+```
+- `recipientsPreview` and `excludedPreview` hold at most 200 users each; the rest is read with List Campaign Recipients. `name` and `email` are `null` when missing.
+- A draft with no deliverable user is created normally (`deliverable: 0`).
+- **Errors**: `400` `INVALID_MESSAGE`, `INVALID_AUDIENCE`, `UNKNOWN_USERS`, `TOO_MANY_RECIPIENTS` (no campaign is saved); `500` `Failed to create campaign`
+
+### 4. List Campaign Recipients
+- **GET** `/api/admin/notifications/campaigns/:id/recipients`
+- **Query**: `kind` (`included`, the default, or `excluded`), `cursor` (the previous `nextCursor`; unknown values are ignored). Pages hold at most 200 users.
+- **Output** (200), `kind=included`: the frozen list
+```json
+{
+  "success": true,
+  "items": [
+    { "userId": "user_id_1", "name": "John Doe", "email": "user@example.com", "result": "pending" }
+  ],
+  "nextCursor": null
+}
+```
+- `result` is `pending`, `sent`, `failed`, `skipped` or `unknown`, matching the `progress` counts.
+- The membership of both lists is frozen; `name` and `email` are the user's current ones (`null` when missing or the account no longer exists). Users sharing a device are listed next to each other. A page with a `nextCursor` holds 200 users; the last page has `nextCursor: null`.
+- **Output** (200), `kind=excluded`: the users excluded at preview, each `{ "userId", "name", "email", "reason" }`. Users skipped while sending stay in `included` with `result: "skipped"`.
+- **Errors**: `400` `kind must be included or excluded`; `404` `Campaign not found`; `500` `Failed to fetch campaign recipients`
+
+### 5. Send Campaign
+- **POST** `/api/admin/notifications/campaigns/:id/send`
+- **Input**:
+```json
+{ "confirmToken": "sha256_hex", "recipientCount": 1 }
+```
+- **Required**: `confirmToken` as returned by Create Campaign; `recipientCount`, a number equal to `counts.deliverable`
+- Moves the campaign from `draft` to `sending` once; a second call gets `409`. Users are re-checked before their batch is sent. The server stops starting batches after about 35 seconds and returns `status: "sending"`; the client then calls Continue until the status is `sent`. A campaign with no deliverable user becomes `sent` without sending.
+- **Check order**: `404`, `CAMPAIGN_NOT_DRAFT`, `CAMPAIGN_EXPIRED`, `CONFIRMATION_MISMATCH`. A rejected call changes nothing.
+- **Output** (200):
+```json
+{
+  "success": true,
+  "campaign": {
+    "status": "sending",
+    "progress": { "total": 4000, "pending": 1500, "sent": 2480, "failed": 12, "skipped": 8, "unknown": 0 }
+  }
+}
+```
+- **Errors**: `404` `Campaign not found`; `409` `CONFIRMATION_MISMATCH`, `CAMPAIGN_NOT_DRAFT`; `410` `CAMPAIGN_EXPIRED`; `500` `Failed to send campaign` (some messages may have been sent: read the campaign, and if it is `sending` call Continue)
+- **Batches**: messages are sent in batches of at most 100, one request to Expo each, at most 3 at a time per call.
+  - Re-check: a message is sent only if every user it stands for still exists, is still in the audience, still has the same token, and no other user holds it. Otherwise all its users are `skipped`.
+  - If the re-check cannot be read, nothing of that batch is sent, it stays `pending`, and the call answers `500`.
+  - Expo answers a message with an error ticket: its users are `failed`. `DeviceNotRegistered` also removes the token, if it is still the user's current one.
+  - Expo rejects the whole request (a `4xx` other than `408`, for example `PUSH_TOO_MANY_EXPERIENCE_IDS`): every user in the request is `failed`.
+  - No answer within 12 seconds, a network error, any other status, or an unexpected answer: every user in the request is `unknown`.
+- **Notes**: Failed and unknown batches are not retried (the Expo library itself repeats a request that Expo rejected with `429`, at most twice). Clients should allow 60 seconds for this call and Continue.
+
+### 6. Continue Campaign
+- **POST** `/api/admin/notifications/campaigns/:id/continue`
+- **Input**: None
+- Sends the batches not yet claimed, under the same time limit. A batch claimed more than 5 minutes ago without a recorded outcome becomes `unknown` and is never re-sent; if the call that claimed it still records an outcome, that outcome replaces `unknown`. While a batch is claimed, by this or another call, the status stays `sending`, so a response can be `sending` with nothing left for this call to send.
+- **Output** (200): as Send Campaign
+- **Errors**: `404` `Campaign not found`; `409` `CAMPAIGN_NOT_SENDING`; `500` `Failed to continue campaign`
+
+### 7. Get Campaign
+- **GET** `/api/admin/notifications/campaigns/:id`
+- **Output** (200):
+```json
+{
+  "success": true,
+  "campaign": {
+    "id": "campaign_doc_id",
+    "status": "sent",
+    "audience": { "type": "athletes" },
+    "title": "New feature",
+    "body": "Open the app to try it.",
+    "createdBy": "admin@example.com",
+    "createdAt": "2026-11-29T10:00:00.000Z",
+    "expiresAt": "2026-11-29T10:15:00.000Z",
+    "sendStartedAt": "2026-11-29T10:02:00.000Z",
+    "completedAt": "2026-11-29T10:02:20.000Z",
+    "counts": {
+      "matched": 130,
+      "deliverable": 120,
+      "devices": 120,
+      "excludedByReason": { "no_token": 9, "invalid_token": 0, "suspended": 1, "coach_inactive": 0, "shared_device": 0, "changed_since_preview": 0 }
+    },
+    "progress": { "total": 120, "pending": 0, "sent": 119, "failed": 1, "skipped": 0, "unknown": 0 }
+  }
+}
+```
+- `confirmToken` is returned only by Create Campaign. `counts` stay as at preview; users skipped while sending are counted in `progress.skipped`.
+- **Errors**: `404` `Campaign not found`; `500` `Failed to fetch campaign`
+
+### 8. Check Campaign Delivery (planned)
+- **POST** `/api/admin/notifications/campaigns/:id/receipts`
+- **Input**: None
+- Available 15 minutes after `completedAt`. Reads the Expo receipts and removes the token of users reported as `DeviceNotRegistered`, only if it is still their current token. May be called again.
+- **Output** (200): totals over the campaign. `delivered`, `errors` and `pending` count messages Expo accepted (`pending`: no receipt available); `tokensRemoved` counts users whose token was removed because of a receipt.
+```json
+{
+  "success": true,
+  "delivered": 115,
+  "errors": 2,
+  "tokensRemoved": 1,
+  "pending": 2
+}
+```
+- **Errors**: `404` `Campaign not found`; `409` `TOO_EARLY`; `500` `Failed to check delivery`
+
+### 9. List Campaigns (planned)
+- **GET** `/api/admin/notifications/campaigns`
+- **Query**: `limit` (default 20, 1-100), `cursor` (a campaign id returned as `nextCursor`; unknown values are ignored)
+- **Output** (200): all campaigns, drafts included, newest first (`createdAt` desc). Each item has the fields of `campaign` in Get Campaign.
+```json
+{
+  "success": true,
+  "items": [ { "id": "campaign_doc_id", "status": "sent" } ],
+  "nextCursor": null
+}
+```
+- **Errors**: `500` `Failed to fetch campaigns`
 
 ---
 

@@ -1485,6 +1485,55 @@ Both percentages have one decimal.
 - **Errors**: `400` `Invalid startDate` (missing or unusable, no `code`); `403` `You have not joined this program`; `404` `Program not found`; `409` `{ "success": false, "message": "<readable text>", "code": "START_DATE_LOCKED" }` (start date already reached, or new date is in the past); `500` `Failed to update start date`; `500` `Your progress in this program could not be loaded, so your start date was not changed. Please contact your coach.` (nothing is written)
 - **Note**: The week feed shows day 1 on the new start date.
 
+### 26. Reset Member Progress (coach)
+- **POST** `/api/programs/:id/members/:userId/reset`
+- **Auth**: Required. Caller must be a program admin (`requireProgramAdmin`; `404` unknown program, `403` `Only program admins can perform this action`). `:userId` must be a member.
+- **Input**:
+```json
+{ "toDay": 3, "reason": "Athlete was ill, restart from day 3", "dryRun": false }
+```
+- **Required**: `toDay`, a JSON number with an integer value (a numeric string is refused). `reason` optional string, trimmed, at most 200 characters after trimming (`400` if longer). A `null` or blank `reason` counts as not given. `dryRun` optional boolean (default `false`; `null` counts as absent; any other type is `400` `dryRun must be a boolean`).
+- **Check order**: the body (types, `reason` length, `dryRun`) is validated first, so an invalid body returns `400` even for an unknown program or a non-member. Then `404` (program), `403` (not an admin), `404` (not a member), `500` (unusable stored progress), `400` (`toDay` range), `409` `RESET_TOO_LARGE`.
+- **Rules**:
+  - `toDay` must be an integer, `>= 1` and `< currentDay`. `currentDay` is the stored progress after Self-heal and rest-day resolution. A finished program (`currentDay = durationDays + 1`) can be reset.
+  - Backward only. Days `>= toDay` return to a fresh state: they are removed from `completedDays`, `restDays`, `missedDays`, `completedOn` and `completedWorkoutIds` (workout ids of days `>= toDay`). Days before `toDay` are untouched.
+  - `currentDay` becomes `toDay`, `currentSince` becomes the athlete's local today, `lockedUntil` becomes `null` (the athlete can submit `toDay` right away) and `completedAt` becomes `null`. `startDate` and `startLocalDate` are unchanged.
+  - For every workout on days `>= toDay`: the member's `results/{userId}` doc is deleted (including the comment) and the user id is removed from the workout's `submittedBy`. `statsSummary.completedWorkouts` on the user doc is decremented by the number of deleted result docs (never below 0). PRs and streaks are NOT reverted (PRs are not linked to workouts).
+  - The reset is appended to the member doc's `resets` log (`fromDay` = previous `currentDay`, `toDay`, `at`, `by` = caller uid, `reason` if given). It is NOT written to `skips`. `resets` is stored on the member doc only (not in the user-doc copy) and is not returned by any read endpoint.
+  - One transaction writes the member doc, the user-doc copy and stats, and deletes the result docs and updates the workouts. The reset is bounded: at most 450 writes in total. A reset that would exceed this is refused (`409` `RESET_TOO_LARGE`) and nothing is written.
+  - Self-heal does not bring the reset days back: the result docs they would heal from are deleted.
+  - A submit racing a reset is applied before or after it, never mixed. An athlete who is mid-workout on a day that was reset gets `409` `NOT_CURRENT_DAY` on submit.
+- **Dry run** (`dryRun: true`): runs every check above (auth, member, `toDay` range, `RESET_TOO_LARGE`) and counts the effect, but writes nothing: no deletes, no member or user doc update, no `resets` entry. Output (200):
+```json
+{ "success": true, "dryRun": true, "message": "Dry run: reset to day 3 would delete 4 result(s)", "deletedResults": 4, "submittedMarksRemoved": 4, "fromDay": 5, "toDay": 3 }
+```
+  `deletedResults` is the number of result docs that would be deleted, `submittedMarksRemoved` the number of workouts whose `submittedBy` would lose the athlete, `fromDay` the current day.
+- **Output** (200, without `dryRun`): `deletedResults` is the number of result docs deleted; `data` is the athlete's progress block after the reset (as in Skip To Day)
+```json
+{
+  "success": true,
+  "message": "Reset to day 3",
+  "deletedResults": 4,
+  "data": {
+    "currentDayNumber": 3,
+    "isComplete": false,
+    "isRestDay": false,
+    "completedDays": [1, 2],
+    "restDays": [],
+    "missedDays": [],
+    "nextUnlockAt": null,
+    "progressPct": 1.8,
+    "followThroughPct": 100.0,
+    "missedCount": 0
+  }
+}
+```
+- **Errors**:
+  - `400` `{ "success": false, "message": "<one of below>" }` (no `code`): `toDay must be an integer`; `reason must be a string`; `reason cannot be longer than 200 characters`; `dryRun must be a boolean`; `toDay must be at least 1`; `toDay must be less than the current day`
+  - `403` `Only program admins can perform this action`; `404` `Program not found`; `404` `User is not enrolled in this program`
+  - `409` `RESET_TOO_LARGE` (body `{ success: false, message, code }`)
+  - `500` `Failed to reset progress`; `500` `This member's progress could not be loaded, so nothing was reset.` (nothing is written)
+
 ### Home/week feed
 Not a program route: `GET /api/workouts/week`, the only endpoint that merges program days into the athlete's feed. (`getWeekWorkoutsGrouped` is not routed and is not part of this contract.)
 - **Auth**: Required
@@ -1550,6 +1599,7 @@ Stored member fields (`programs/{id}/members/{userId}`; a subset is copied to `u
 | `completedWorkoutIds` | string[] | |
 | `missedDays` | number[] | |
 | `skips` | `{ fromDay, toDay, at, reason? }[]` | member doc only |
+| `resets` | `{ fromDay, toDay, at, by, reason? }[]` | member doc only; coach backward resets, see Reset Member Progress |
 | `completedAt` | date | set when the program is finished |
 | `startDate` | date | kept |
 | `startLocalDate` | string `YYYY-MM-DD` | new |
@@ -1570,6 +1620,7 @@ Error codes for program progress. All new 409/4xx bodies are `{ "success": false
 | `DAY_LOCKED` | update (move) / delete program workout | none | someone has joined the program, so workouts cannot be moved or deleted (409) |
 | `WODS_LOCKED` | update program workout | none | someone has joined the program, so WODs and exercises cannot be added, removed or reordered and `wodType` cannot change (409) |
 | `DURATION_LOCKED` | update program | none | someone has joined the program, so `durationDays` cannot be shortened (409) |
+| `RESET_TOO_LARGE` | reset member progress | none | the reset would need more than 450 writes, so nothing was changed (409) |
 
 Program edit locks: "someone has joined" means the program doc carries the permanent flag set by a join or a leave, or it has any doc in `members` or `formerMembers` (older programs; the flag is saved when such a doc is found by one of these checks). It is never unset. A member who left an older program before archives existed leaves no trace and does not count.
 

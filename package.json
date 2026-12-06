@@ -17,6 +17,7 @@
     "check:staging-cache": "ts-node scripts/checkStagingProgramCache.ts",
     "check:staging-submit": "ts-node scripts/checkStagingSubmit.ts",
     "check:staging-skip": "ts-node scripts/checkStagingSkip.ts",
+    "check:staging-reset": "ts-node scripts/checkStagingReset.ts",
     "check:staging-join": "ts-node scripts/checkStagingJoin.ts",
     "check:staging-reads": "ts-node scripts/checkStagingReads.ts",
     "check:staging-feed": "ts-node scripts/checkStagingFeed.ts",

@@ -24,6 +24,15 @@ export interface SkipRecord {
   reason?: string;
 }
 
+/** A coach's backward reset. Kept apart from skips, which are forward only. */
+export interface ResetRecord {
+  fromDay: number;
+  toDay: number;
+  at: Date;
+  by: string;
+  reason?: string;
+}
+
 export interface ProgressState {
   /** 1..durationDays+1 */
   currentDay: number;
@@ -41,6 +50,8 @@ export interface ProgressState {
   completedWorkoutIds: string[];
   missedDays: number[];
   skips: SkipRecord[];
+  /** Absent when the member was never reset. */
+  resets?: ResetRecord[];
   completedAt: Date | null;
 }
 
@@ -112,6 +123,7 @@ function cloneState(state: ProgressState): ProgressState {
     completedWorkoutIds: [...state.completedWorkoutIds],
     missedDays: [...state.missedDays],
     skips: state.skips.map((skip) => ({ ...skip })),
+    ...(state.resets ? { resets: state.resets.map((reset) => ({ ...reset })) } : {}),
   };
 }
 

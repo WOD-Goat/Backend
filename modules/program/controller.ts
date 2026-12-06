@@ -10,6 +10,7 @@ import { StreakService } from '../streak/streak.service';
 import { readMembersProgress } from './progressReads';
 import { isLegacyMember } from './progressMapping';
 import { parseSkipBody } from './skip';
+import { parseResetBody } from './reset';
 import { parseStartDate } from './startDate';
 import { parseDurationDays, type ProgramRuleViolation } from './rules';
 import type { ProgramStats, ProgressView } from './progress';
@@ -959,6 +960,70 @@ class ProgramController {
             return res.status(500).json({
                 success: false,
                 message: 'Failed to skip to day',
+                error: error instanceof Error ? error.message : String(error),
+            });
+        }
+    }
+
+    /**
+     * Coach backward reset of a member (program admins only). Deletes the member's
+     * results on the reset days; PRs and streaks are not reverted.
+     */
+    static async resetMemberProgress(req: ProgramRequest, res: Response) {
+        try {
+            const { id, userId } = req.params;
+
+            const body = parseResetBody(req.body);
+            if (!body.ok) {
+                return res.status(400).json({ success: false, message: body.message });
+            }
+
+            const outcome = await ProgramMember.reset(id, userId, req.user!.uid, body.reset);
+            if (outcome.status === 'program_not_found') {
+                return res.status(404).json({ success: false, message: 'Program not found' });
+            }
+            if (outcome.status === 'not_member') {
+                return res.status(404).json({ success: false, message: 'User is not enrolled in this program' });
+            }
+            if (outcome.status === 'unresolvable') {
+                console.error(`Unresolvable progress for member ${userId} of program ${id}: ${outcome.reason}`);
+                return res.status(500).json({
+                    success: false,
+                    message: "This member's progress could not be loaded, so nothing was reset.",
+                });
+            }
+            if (outcome.status === 'invalid') {
+                return res.status(400).json({ success: false, message: outcome.message });
+            }
+            if (outcome.status === 'too_large') {
+                return res.status(409).json({
+                    success: false,
+                    message: 'This reset is too large to run at once. Reset to a later day first, then reset again.',
+                    code: 'RESET_TOO_LARGE',
+                });
+            }
+
+            if (outcome.status === 'dry_run') {
+                const { status, ...counts } = outcome;
+                return res.status(200).json({
+                    success: true,
+                    dryRun: true,
+                    message: `Dry run: reset to day ${body.reset.toDay} would delete ${outcome.deletedResults} result(s)`,
+                    ...counts,
+                });
+            }
+
+            return res.status(200).json({
+                success: true,
+                message: `Reset to day ${body.reset.toDay}`,
+                deletedResults: outcome.deletedResults,
+                data: outcome.progress,
+            });
+        } catch (error) {
+            console.error('Error in resetMemberProgress:', error);
+            return res.status(500).json({
+                success: false,
+                message: 'Failed to reset progress',
                 error: error instanceof Error ? error.message : String(error),
             });
         }

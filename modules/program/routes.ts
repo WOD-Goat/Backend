@@ -37,6 +37,7 @@ router.delete('/:id/admins/:userId', verifyToken, requireProgramAdmin, ProgramCo
 router.get('/:id/members', verifyToken, requireProgramAdmin, ProgramController.getProgramMembers);
 router.get('/:id/members/:userId', verifyToken, ProgramController.getProgramMemberStats);
 router.delete('/:id/members/:userId', verifyToken, ProgramController.removeMember);
+router.post('/:id/members/:userId/reset', verifyToken, requireProgramAdmin, ProgramController.resetMemberProgress);
 
 // ─── Program day-workouts ───
 router.post('/:id/workouts', verifyToken, requireProgramAdmin, ProgramController.createProgramWorkout);

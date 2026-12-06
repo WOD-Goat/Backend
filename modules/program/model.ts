@@ -49,6 +49,7 @@ import {
 import { restoreFromArchive } from './join';
 import { localDateString, resolveTimezone } from './localDate';
 import { parseJoinStartDate, resolveStartDate, type StartDateInput } from './startDate';
+import { MAX_RESET_WRITES, applyReset, resetWriteCount, validateResetDay } from './reset';
 import { evaluateSkip, type SkipRejection, type SkipRequest } from './skip';
 import { ALREADY_SUBMITTED, evaluateSubmit, type SubmitRejection } from './submit';
 
@@ -62,6 +63,15 @@ export type ProgramSubmitOutcome =
 export type ProgramSkipOutcome =
     | { status: 'skipped'; progress: ProgressView }
     | { status: 'rejected'; rejection: SkipRejection }
+    | { status: 'unresolvable'; reason: string }
+    | { status: 'program_not_found' }
+    | { status: 'not_member' };
+
+export type ProgramResetOutcome =
+    | { status: 'reset'; progress: ProgressView; deletedResults: number }
+    | { status: 'dry_run'; deletedResults: number; submittedMarksRemoved: number; fromDay: number; toDay: number }
+    | { status: 'invalid'; message: string }
+    | { status: 'too_large'; writes: number }
     | { status: 'unresolvable'; reason: string }
     | { status: 'program_not_found' }
     | { status: 'not_member' };
@@ -1097,6 +1107,98 @@ export class ProgramMember {
         } catch (error) {
             console.error('Error skipping program days:', error);
             throw new Error('Failed to save skipped days');
+        }
+    }
+
+    /**
+     * Coach backward reset, in one transaction: the member progress and its
+     * user-doc copy, the member's result docs on the reset days (deleted), the
+     * member's entry in those workouts' submittedBy and statsSummary. Everything
+     * is read before the first write, and nothing is written when the reset is
+     * invalid or would need more than MAX_RESET_WRITES writes.
+     */
+    static async reset(
+        programId: string,
+        userId: string,
+        adminId: string,
+        request: SkipRequest & { dryRun?: boolean },
+    ): Promise<ProgramResetOutcome> {
+        try {
+            return await firestore.runTransaction<ProgramResetOutcome>(async tx => {
+                // Taken per attempt, so a retry after midnight uses the new date.
+                const now = new Date();
+                const loaded = await loadMemberProgress(tx, { programId, userId, now });
+                if (loaded.status === 'unresolvable') {
+                    return { status: loaded.status, reason: loaded.reason };
+                }
+                if (loaded.status !== 'ok') return { status: loaded.status };
+
+                const { programRef, userRef, state, ctx, today, timezone } = loaded;
+                const invalid = validateResetDay(state.currentDay, request.toDay);
+                if (invalid) return { status: 'invalid', message: invalid };
+
+                // Not read through the transaction (see progressStore.ts); the member
+                // doc read by loadMemberProgress keeps this member's submits out.
+                const workoutSnap = await programRef
+                    .collection('workouts')
+                    .where('dayNumber', '>=', request.toDay)
+                    .select('dayNumber', 'submittedBy')
+                    .get();
+                const resultRefs = workoutSnap.docs.map(doc => doc.ref.collection('results').doc(userId));
+                const [resultDocs, userDoc] = await Promise.all([
+                    resultRefs.length > 0 ? tx.getAll(...resultRefs) : Promise.resolve([]),
+                    tx.get(userRef),
+                ]);
+                const hasResult = resultDocs.map(doc => doc.exists);
+                const deletedResults = hasResult.filter(Boolean).length;
+                const listed = workoutSnap.docs.filter(doc => {
+                    const submittedBy: unknown = doc.data().submittedBy;
+                    return Array.isArray(submittedBy) && submittedBy.includes(userId);
+                });
+
+                const writes = resetWriteCount(deletedResults, listed.length);
+                if (writes > MAX_RESET_WRITES) return { status: 'too_large', writes };
+
+                if (request.dryRun) {
+                    return {
+                        status: 'dry_run',
+                        deletedResults,
+                        submittedMarksRemoved: listed.length,
+                        fromDay: state.currentDay,
+                        toDay: request.toDay,
+                    };
+                }
+
+                const decision = applyReset(state, request, {
+                    today,
+                    now,
+                    by: adminId,
+                    workoutIdsOnResetDays: new Set(workoutSnap.docs.map(doc => doc.id)),
+                });
+                if (!decision.ok) return { status: 'invalid', message: decision.message };
+
+                resultDocs.forEach(doc => {
+                    if (doc.exists) tx.delete(doc.ref);
+                });
+                listed.forEach(doc => tx.update(doc.ref, { submittedBy: FieldValue.arrayRemove(userId) }));
+
+                // Never below 0: the current value is read in this transaction.
+                const current: unknown = userDoc.data()?.statsSummary?.completedWorkouts;
+                const decrement = Math.min(deletedResults, typeof current === 'number' ? Math.max(current, 0) : 0);
+                const userFields: Record<string, FieldValue> =
+                    decrement > 0 && loaded.hasUserDoc
+                        ? { 'statsSummary.completedWorkouts': FieldValue.increment(-decrement) }
+                        : {};
+                saveMemberProgress(tx, loaded, decision.state, userFields);
+                return {
+                    status: 'reset',
+                    deletedResults,
+                    progress: toProgressView(decision.state, ctx, today, timezone, now),
+                };
+            });
+        } catch (error) {
+            console.error('Error resetting program member progress:', error);
+            throw new Error('Failed to reset progress');
         }
     }
 

@@ -7,6 +7,7 @@ import { Timestamp } from 'firebase-admin/firestore';
 import type {
   ProgramMemberProgressFields,
   ProgramWorkoutDays,
+  StoredResetRecord,
   StoredSkipRecord,
 } from '../../types/program.types';
 import { localDateString } from './localDate';
@@ -22,8 +23,12 @@ export interface WorkoutDaySource {
 }
 
 /** Every progress field, as written to the member doc (nothing is ever undefined). */
-export type StoredMemberProgress = Required<Omit<ProgramMemberProgressFields, 'skips'>> & {
+export type StoredMemberProgress = Required<
+  Omit<ProgramMemberProgressFields, 'skips' | 'resets'>
+> & {
   skips: StoredSkipRecord[];
+  /** Written only once the member has been reset. */
+  resets?: StoredResetRecord[];
 };
 
 /** The subset of the progress copied to users.programMemberships.{programId}. */
@@ -76,6 +81,17 @@ export function memberToProgressState(data: ProgramMemberProgressFields): Progre
       at: at.toDate(),
       ...(reason !== undefined ? { reason } : {}),
     })),
+    ...(data.resets && data.resets.length > 0
+      ? {
+          resets: data.resets.map(({ fromDay, toDay, at, by, reason }) => ({
+            fromDay,
+            toDay,
+            at: at.toDate(),
+            by,
+            ...(reason !== undefined ? { reason } : {}),
+          })),
+        }
+      : {}),
     completedAt: data.completedAt ? data.completedAt.toDate() : null,
   };
 }
@@ -101,13 +117,24 @@ export function progressStateToMember(state: ProgressState): StoredMemberProgres
       at: Timestamp.fromDate(at),
       ...(reason !== undefined ? { reason } : {}),
     })),
+    ...(state.resets && state.resets.length > 0
+      ? {
+          resets: state.resets.map(({ fromDay, toDay, at, by, reason }) => ({
+            fromDay,
+            toDay,
+            at: Timestamp.fromDate(at),
+            by,
+            ...(reason !== undefined ? { reason } : {}),
+          })),
+        }
+      : {}),
     completedAt: state.completedAt === null ? null : Timestamp.fromDate(state.completedAt),
   };
 }
 
-/** The user-doc copy: no skips log and no workout ids; startDate is not touched. */
+/** The user-doc copy: no skips or resets log and no workout ids; startDate is not touched. */
 export function toUserProgress(state: ProgressState): UserProgress {
-  const { skips, completedWorkoutIds, ...copy } = progressStateToMember(state);
+  const { skips, resets, completedWorkoutIds, ...copy } = progressStateToMember(state);
   return copy;
 }
 

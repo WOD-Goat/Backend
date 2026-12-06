@@ -49,6 +49,16 @@ export interface StoredSkipRecord {
   reason?: string;
 }
 
+/** A coach's backward reset of a member, logged on the member doc only. */
+export interface StoredResetRecord {
+  fromDay: number;
+  toDay: number;
+  at: Timestamp;
+  /** Uid of the coach who did it. */
+  by: string;
+  reason?: string;
+}
+
 /**
  * Progress fields as stored on the member doc. All absent for members who joined
  * before progress was stored. Dates are 'YYYY-MM-DD' in the member's timezone.
@@ -64,6 +74,7 @@ export interface ProgramMemberProgressFields {
   completedWorkoutIds?: string[];
   missedDays?: number[];
   skips?: StoredSkipRecord[];
+  resets?: StoredResetRecord[];
   completedAt?: Timestamp | null;
 }
 

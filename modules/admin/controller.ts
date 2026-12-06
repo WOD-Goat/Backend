@@ -7,8 +7,6 @@ import Program, { ProgramMember, ProgramWorkout } from '../program/model';
 import { readMembersProgress } from '../program/progressReads';
 import { firestore } from '../../config/firebase';
 import type { DocumentData, DocumentSnapshot } from 'firebase-admin/firestore';
-import { NotificationService } from '../notification/notification.service';
-import { NotificationSegment } from '../notification/model';
 import { SubscriptionData } from '../../types/user.types';
 import { toAdminUserDetail } from './userViews';
 import {
@@ -24,7 +22,6 @@ import {
 } from './programViews';
 import { withCurrentStreak } from '../streak/streak.rules';
 
-const VALID_SEGMENTS: NotificationSegment[] = ['all', 'free', 'athlete_pro', 'coach'];
 
 /** The listed fields of the user docs that exist, by id. */
 async function readUserFields(ids: string[], fieldMask: string[]): Promise<Map<string, DocumentData>> {
@@ -611,43 +608,14 @@ class AdminController {
   }
 
   // POST /api/admin/notifications/broadcast
-  // Body: { title, body, target, deepLink? }
-  // target: all | free | athlete_pro | coach
-  // Note: uses Expo push (not FCM topics) — no mobile-side topic subscription required.
-  static async broadcastNotification(req: AdminRequest, res: Response): Promise<void> {
-    try {
-      // `target` has no default: a missing one is rejected, never read as 'all'.
-      const { title, body, target, deepLink } = req.body;
-
-      if (!title || !body) {
-        res.status(400).json({ success: false, message: 'title and body are required' });
-        return;
-      }
-      if (!VALID_SEGMENTS.includes(target)) {
-        res.status(400).json({ success: false, message: `target must be one of: ${VALID_SEGMENTS.join(', ')}` });
-        return;
-      }
-
-      const result = await NotificationService.sendBroadcastToSegment(
-        title, body, target, deepLink ? { deepLink } : undefined
-      );
-
-      await firestore.collection('notifications').add({
-        title,
-        body,
-        target,
-        deepLink: deepLink ?? null,
-        sentAt:   new Date(),
-        sentBy:   req.admin?.email ?? process.env.ADMIN_EMAIL ?? 'admin',
-        recipients: result.attempted,
-        result,
-      });
-
-      res.status(200).json({ success: true, result });
-    } catch (error: any) {
-      console.error('broadcastNotification error:', error);
-      res.status(500).json({ success: false, message: 'Failed to send broadcast' });
-    }
+  // Disabled: it could reach suspended users and shared devices. Use campaigns
+  // (POST /api/admin/notifications/campaigns). Sends and logs nothing.
+  static async broadcastNotification(_req: AdminRequest, res: Response): Promise<void> {
+    res.status(410).json({
+      success: false,
+      code: 'BROADCAST_DISABLED',
+      message: 'Broadcast is disabled. Use POST /api/admin/notifications/campaigns.',
+    });
   }
 
   // GET /api/admin/notifications/history

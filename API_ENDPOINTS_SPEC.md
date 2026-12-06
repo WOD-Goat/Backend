@@ -1830,48 +1830,22 @@ Status of this section:
 
 | Routes | Status |
 |---|---|
-| 1 Broadcast, 2 Broadcast History | Implemented |
+| 1 Broadcast | **Disabled**: always answers `410` |
+| 2 Broadcast History | Implemented |
 | 3 Create Campaign, 4 List Campaign Recipients, 5 Send, 6 Continue, 7 Get Campaign | Implemented |
-| 8 Check Delivery, 9 List Campaigns | **Planned, not yet implemented** (today they answer `404` `Route not found`) |
+| 8 Check Delivery, 9 List Campaigns | Implemented |
 
-### 1. Broadcast
+### 1. Broadcast (disabled)
 - **POST** `/api/admin/notifications/broadcast`
-- **Input**:
+- **Disabled.** It always answers `410` with the body below, whatever the input, and sends and logs nothing. It could reach suspended users and phones shared between accounts. Use the campaign routes (3 to 9).
 ```json
 {
-  "title": "New feature",
-  "body": "Open the app to try it.",
-  "target": "athlete_pro",
-  "deepLink": "optional_link"
+  "success": false,
+  "code": "BROADCAST_DISABLED",
+  "message": "Broadcast is disabled. Use POST /api/admin/notifications/campaigns."
 }
 ```
-- **Required**: `title`, `body`, `target`. There is no default: a missing `target` gets the same `400` as an unknown one, and nothing is sent.
-- `target` is one of the following. Only users with a stored push token are sent to. Suspension and `coachStatus` are not checked.
-
-| `target` | Users |
-|---|---|
-| `all` | everyone |
-| `free` | no subscription with status `active` (coaches included) |
-| `athlete_pro` | subscription status `active` with the `athlete_pro` entitlement |
-| `coach` | `userType` is `coach` |
-
-- `deepLink`, when given, is sent as `data.deepLink` of the push.
-- **Output** (200):
-```json
-{
-  "success": true,
-  "result": {
-    "attempted": 120,
-    "succeeded": 118,
-    "failed": 2,
-    "invalidTokens": ["user_id"]
-  }
-}
-```
-- `invalidTokens` holds **user ids**, not tokens: users whose token Expo reported as `DeviceNotRegistered` and was removed. A token is removed only if it is still the user's current one; a user who has registered another token in the meantime keeps it and is not listed. When several users hold the same dead token, each is handled.
-- A message for which Expo returns no ticket counts as `failed`, and no token is removed for it.
-- **Errors**: `400` `title and body are required`; `400` `target must be one of: all, free, athlete_pro, coach`; `500` `Failed to send broadcast`
-- **Notes**: All messages are sent within the request. It is logged to history only on success, so after a `500` or a client timeout some messages may already have been sent. The admin web app is to move to campaigns; this route stays.
+- Auth is checked first: without an admin token the answer is `401`.
 
 ### 2. Broadcast History
 - **GET** `/api/admin/notifications/history`

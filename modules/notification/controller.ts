@@ -1,6 +1,7 @@
 import { Response } from "express";
 import Expo from "expo-server-sdk";
 import { AuthenticatedRequest } from "../../middleware/auth";
+import { canonicalPushToken } from "./audience";
 import NotificationModel from "./model";
 
 class NotificationController {
@@ -22,14 +23,15 @@ class NotificationController {
         return;
       }
 
-      if (!Expo.isExpoPushToken(token)) {
+      const canonical = canonicalPushToken(token);
+      if (!Expo.isExpoPushToken(canonical)) {
         res
           .status(400)
           .json({ success: false, message: "Invalid Expo push token format" });
         return;
       }
 
-      await NotificationModel.upsertPushToken(uid, token);
+      await NotificationModel.upsertPushToken(uid, canonical);
 
       res
         .status(200)

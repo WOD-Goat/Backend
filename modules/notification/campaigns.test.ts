@@ -330,6 +330,16 @@ describe('resolveRecipients: audiences', () => {
 describe('resolveRecipients: shared devices', () => {
   const shared = token('shared');
 
+  it('treats the other prefix of a token as the same device', async () => {
+    addWithToken('picked', { expoPushToken: shared });
+    addUser('other', { expoPushToken: shared.replace('ExponentPushToken', 'ExpoPushToken') });
+
+    const result = await resolve({ type: 'users', userIds: ['picked'] });
+
+    expect(result.recipients).toEqual([]);
+    expect(result.excluded).toEqual([{ uid: 'picked', reason: 'shared_device' }]);
+  });
+
   it.each<[string, Record<string, unknown>]>([
     ['an unselected user', {}],
     ['a suspended user', { suspended: true }],
@@ -383,7 +393,8 @@ describe('resolveRecipients: scale and failures', () => {
     const scans = fake.log.queries.filter((q) => !q.where);
     expect(scans.map((q) => q.after)).toEqual([undefined, 'users/u00499', 'users/u00999']);
     const lookups = fake.log.queries.filter((q) => q.where?.op === 'in');
-    expect(lookups).toHaveLength(41);
+    // Two spellings per token: 2402 values, 30 at a time.
+    expect(lookups).toHaveLength(81);
     expect(lookups.every((q) => q.limit === undefined)).toBe(true);
     expect(fake.log.maxRunning).toBe(10);
   });

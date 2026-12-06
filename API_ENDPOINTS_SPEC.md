@@ -1589,7 +1589,7 @@ A user has at most one push token (an Expo push token). It is never returned by 
   "token": "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]"
 }
 ```
-- **Required**: `token`, a string in Expo push token format
+- **Required**: `token`, a string in Expo push token format. The prefixes `ExpoPushToken[` and `ExponentPushToken[` name the same token: it is stored as `ExponentPushToken[...]`, and a holder that stored the other spelling is cleared too.
 - Stores the token on the caller, replacing any previous one, and records when (`expoPushTokenUpdatedAt`, never returned). In the same transaction the token is removed from every other user that holds it (at most 499 per call; any beyond that are removed by later registrations).
 - **Output** (200):
 ```json
@@ -1928,7 +1928,7 @@ An athlete with an unknown subscription, or an active one without the `athlete_p
 - `userIds`: 1 to 500 non-empty strings without duplicates. Blank ids and ids that cannot be a Firestore document id are rejected as `INVALID_AUDIENCE`. Every id must exist, otherwise the whole request is rejected.
 - A missing or unknown `type`, an unknown key in `audience`, or `userIds` with another type is rejected. Nothing falls back to `everyone`.
 
-**Exclusion reasons**: `no_token`, `invalid_token`, `suspended`, `coach_inactive`, `shared_device` (the token is also held by a user who is not selected or not eligible), `changed_since_preview` (found while sending: the token changed, the user left the audience, or the token became shared).
+**Exclusion reasons**: `no_token`, `invalid_token`, `suspended`, `coach_inactive`, `shared_device` (the token is also held by a user who is not selected or not eligible; `ExpoPushToken[` and `ExponentPushToken[` spellings count as the same token), `changed_since_preview` (found while sending: the token changed, the user left the audience, or the token became shared).
 
 **Counts** (`counts`, frozen when the draft is created):
 - `matched`: `deliverable` plus the users excluded at preview. Users outside the audience's role and subscription rules are not counted; users who fit them but are suspended or an inactive coach are counted as excluded.
@@ -2047,7 +2047,7 @@ An unknown campaign id (including any value that is not alphanumeric) is `404` `
 ### 6. Continue Campaign
 - **POST** `/api/admin/notifications/campaigns/:id/continue`
 - **Input**: None
-- Sends the batches not yet claimed, under the same time limit. A batch claimed more than 5 minutes ago without a recorded outcome becomes `unknown` and is never re-sent; if the call that claimed it still records an outcome, that outcome replaces `unknown`. While a batch is claimed, by this or another call, the status stays `sending`, so a response can be `sending` with nothing left for this call to send.
+- Sends the batches not yet claimed, under the same time limit. A batch claimed more than 5 minutes ago without a recorded outcome becomes `unknown` and is never re-sent; if the call that claimed it still records an outcome, that outcome replaces `unknown`. While a batch is claimed, by this or another call, the status stays `sending`, so a response can be `sending` with nothing left for this call to send. Storing the outcome of a batch is retried (3 times, 200 ms, 800 ms, 2 s apart); if it still fails after Expo was called, the call does not fail: the batch stays claimed, the response is `sending`, and the batch becomes `unknown` once its claim is stale. It is never re-sent.
 - **Output** (200): as Send Campaign
 - **Errors**: `404` `Campaign not found`; `409` `CAMPAIGN_NOT_SENDING`; `500` `Failed to continue campaign`
 

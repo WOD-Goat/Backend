@@ -64,6 +64,29 @@ export interface DeviceResolution {
   excluded: { uid: string; reason: 'shared_device' }[];
 }
 
+const BRACKET_TOKEN = /^\s*Expo(?:nent)?PushToken\[([^\]\s]+)\]\s*$/i;
+
+/**
+ * One spelling per Expo push token: the prefixes `ExpoPushToken[` and
+ * `ExponentPushToken[` (any case) name the same token, so both become
+ * `ExponentPushToken[id]`. The id is kept as it is (Expo ids may be case
+ * sensitive and the result is also what is sent to). Anything else is returned
+ * unchanged. Use it wherever tokens are stored or compared.
+ */
+export function canonicalPushToken<T>(token: T): T | string {
+  if (typeof token !== 'string') return token;
+  const match = BRACKET_TOKEN.exec(token);
+  return match ? `ExponentPushToken[${match[1]}]` : token;
+}
+
+/** Every spelling a token may be stored under, for queries by token. */
+export function pushTokenSpellings(token: string): string[] {
+  const canonical = canonicalPushToken(token);
+  const match = BRACKET_TOKEN.exec(canonical);
+  if (!match) return [token];
+  return [...new Set([token, canonical, `ExpoPushToken[${match[1]}]`])];
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
   const prototype: unknown = Object.getPrototypeOf(value);
@@ -224,7 +247,7 @@ export function classifyRecipient(
     return { outcome: 'excluded', reason: 'coach_inactive' };
   }
 
-  const token = user.expoPushToken;
+  const token = canonicalPushToken(user.expoPushToken);
   if (token === undefined || token === null || token === '') {
     return { outcome: 'excluded', reason: 'no_token' };
   }

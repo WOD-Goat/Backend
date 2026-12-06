@@ -9,7 +9,7 @@
 import { randomUUID } from 'crypto';
 import Expo, { type ExpoPushMessage, type ExpoPushTicket } from 'expo-server-sdk';
 import type { DocumentData } from 'firebase-admin/firestore';
-import { classifyRecipient, resolveSharedDevices, type Audience, type Recipient } from './audience';
+import { canonicalPushToken, classifyRecipient, resolveSharedDevices, type Audience, type Recipient } from './audience';
 import {
   isStaleClaim,
   logFailure,
@@ -35,6 +35,9 @@ export interface SendSettings {
   /** An unanswered request is given up as `unknown`. */
   sendTimeoutMs: number;
   parallelBatches: number;
+  /** Waits between attempts to store a batch result; one entry per retry. */
+  storeRetryDelaysMs: number[];
+  sleep: (ms: number) => Promise<void>;
 }
 
 /**
@@ -52,6 +55,8 @@ export const sendSettings: SendSettings = {
   sendDeadlineMs: 40_000,
   sendTimeoutMs: 12_000,
   parallelBatches: 3,
+  storeRetryDelaysMs: [200, 800, 2_000],
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
 interface Run {
@@ -92,7 +97,9 @@ async function recheckMessages(messages: readonly CampaignMessage[], audience: A
       const user = users.get(uid);
       if (!user) continue;
       const result = classifyRecipient(uid, user, audience, now);
-      if (result.outcome === 'eligible' && result.token === token) candidates.push({ uid, token });
+      if (result.outcome === 'eligible' && result.token === canonicalPushToken(token)) {
+        candidates.push({ uid, token: result.token });
+      }
     }
   }
 
@@ -202,6 +209,26 @@ async function removeDeadTokens(
   );
 }
 
+/**
+ * Expo has been called, so the batch is never sent again. The result is stored
+ * with a few retries. If that still fails the batch stays `claimed` and becomes
+ * `unknown` once its claim is stale; the call does not fail, so the campaign is
+ * answered as `sending` and `continue` resolves it.
+ */
+async function storeOutcome(run: Run, index: number, claimId: string, outcome: BatchOutcome): Promise<void> {
+  const delays = sendSettings.storeRetryDelaysMs;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await CampaignModel.completeBatch(run.id, index, claimId, outcome, sendSettings.now(), run.by);
+      return;
+    } catch (error) {
+      logFailure('completeCampaignBatch', error);
+      if (attempt >= delays.length) return;
+      await sendSettings.sleep(delays[attempt]);
+    }
+  }
+}
+
 async function processBatch(run: Run, batch: StoredBatch, claimId: string): Promise<void> {
   const { id } = run;
   let passed: boolean[];
@@ -224,8 +251,7 @@ async function processBatch(run: Run, batch: StoredBatch, claimId: string): Prom
   }
 
   const outcome = await deliver(run, batch, passed);
-  // If this fails the batch stays claimed and later becomes `unknown`.
-  await CampaignModel.completeBatch(id, batch.index, claimId, outcome, sendSettings.now(), run.by);
+  await storeOutcome(run, batch.index, claimId, outcome);
   await removeDeadTokens(batch.messages, outcome.tickets);
 }
 

@@ -221,6 +221,7 @@ const sentTo = () => requests.flat().map((m) => m.to as string);
 let logged: ReturnType<typeof vi.spyOn>;
 let libraryRequest: ReturnType<typeof vi.spyOn>;
 let responses: string[];
+let sleeps: number[];
 
 beforeEach(() => {
   fake.reset();
@@ -228,7 +229,11 @@ beforeEach(() => {
   requests = [];
   responses = [];
   answer = async (messages) => ok(messages);
+  sleeps = [];
   Object.assign(sendSettings, DEFAULTS, {
+    sleep: async (ms: number) => {
+      sleeps.push(ms);
+    },
     push: async (messages: ExpoPushMessage[]) => {
       requests.push(messages);
       return answer(messages, requests.length - 1);
@@ -771,6 +776,15 @@ describe('batch transitions', () => {
     expect(batch().claimId).toBe('mine');
   });
 
+  it('gives the same claim its batch again, and nobody else', async () => {
+    const before = await claimed();
+
+    expect(await CampaignModel.claimBatch('generated1', 0, 'mine', new Date(clock + 1))).toEqual(before);
+    expect(await CampaignModel.claimBatch('generated1', 0, 'other', new Date(clock))).toBeNull();
+    expect(batch()).toMatchObject({ claimId: 'mine', claimedAt: expect.anything() });
+    expectConsistent();
+  });
+
   it('lets only the claim holder release or complete it', async () => {
     const before = await claimed();
 
@@ -959,14 +973,17 @@ describe('failures at or after the Expo call', () => {
     expect(campaign().progress).toEqual(progress(2, { unknown: 2 }));
   });
 
-  it('keeps the batch claimed when the outcome cannot be stored, and never resends it', async () => {
+  it('keeps the batch claimed when the outcome cannot be stored, answers sending, and never resends it', async () => {
     seed(2);
     const confirmation = await draft();
     fake.hooks.commit = (writes) => {
       if (writes.some((w) => w.data.status === 'done')) throw Object.assign(new Error('unavailable'), { code: 14 });
     };
 
-    expect((await send(confirmation)).status).toBe(500);
+    const first = await send(confirmation);
+    expect(first.status).toBe(200);
+    expect(first.body.campaign.status).toBe('sending');
+    expect(sleeps).toEqual([200, 800, 2_000]);
     delete fake.hooks.commit;
 
     expect(batch().status).toBe('claimed');
@@ -974,6 +991,25 @@ describe('failures at or after the Expo call', () => {
     expect((await resume()).body.campaign.status).toBe('sending');
     advance(STALE_MS + 1);
     expect((await resume()).body.campaign.progress).toEqual(progress(2, { unknown: 2 }));
+    expect(requests).toHaveLength(1);
+    expectConsistent();
+  });
+
+  it('stores the outcome when a retry of the store succeeds', async () => {
+    seed(2);
+    const confirmation = await draft();
+    let failures = 2;
+    fake.hooks.commit = (writes) => {
+      if (failures > 0 && writes.some((w) => w.data.status === 'done')) {
+        failures--;
+        throw new Error('unavailable');
+      }
+    };
+
+    expect((await send(confirmation)).body.campaign.status).toBe('sent');
+
+    expect(sleeps).toEqual([200, 800]);
+    expect(batch().status).toBe('done');
     expect(requests).toHaveLength(1);
     expectConsistent();
   });

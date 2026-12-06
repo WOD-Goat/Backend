@@ -2,7 +2,9 @@ import { createHash } from 'crypto';
 import { describe, expect, it } from 'vitest';
 import {
   Audience,
+  canonicalPushToken,
   classifyRecipient,
+  pushTokenSpellings,
   confirmToken,
   parseAudience,
   parseMessage,
@@ -473,5 +475,39 @@ describe('confirmToken', () => {
       confirmToken('c', [{ uid: 'a', token: 'b:c' }], 't', 'b')
     );
     expect(confirmToken('c', [], '\ud800', 'b')).not.toBe(confirmToken('c', [], '\ud801', 'b'));
+  });
+});
+
+describe('canonicalPushToken', () => {
+  it('makes both prefixes, in any case, one spelling', () => {
+    const canonical = 'ExponentPushToken[aaaaaaaaaaaaaaaaaaaaaa]';
+    for (const spelling of [
+      canonical,
+      'ExpoPushToken[aaaaaaaaaaaaaaaaaaaaaa]',
+      'exponentpushtoken[aaaaaaaaaaaaaaaaaaaaaa]',
+      ' ExpoPushToken[aaaaaaaaaaaaaaaaaaaaaa] ',
+    ]) {
+      expect(canonicalPushToken(spelling)).toBe(canonical);
+    }
+  });
+
+  it('keeps the id case and leaves other values alone', () => {
+    expect(canonicalPushToken('ExpoPushToken[AbC]')).toBe('ExponentPushToken[AbC]');
+    expect(canonicalPushToken('nonsense')).toBe('nonsense');
+    expect(canonicalPushToken(undefined)).toBeUndefined();
+    expect(canonicalPushToken(5)).toBe(5);
+  });
+
+  it('lists every stored spelling for a query', () => {
+    expect(pushTokenSpellings('ExpoPushToken[abc]').sort()).toEqual(
+      ['ExpoPushToken[abc]', 'ExponentPushToken[abc]'].sort()
+    );
+    expect(pushTokenSpellings('nonsense')).toEqual(['nonsense']);
+  });
+
+  it('classifyRecipient returns the canonical token', () => {
+    expect(
+      classifyRecipient('u', { expoPushToken: 'ExpoPushToken[aaaaaaaaaaaaaaaaaaaaaa]' }, { type: 'everyone' }, NOW)
+    ).toEqual({ outcome: 'eligible', token: TOKEN });
   });
 });

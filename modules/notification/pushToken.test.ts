@@ -39,6 +39,7 @@ const fake = vi.hoisted(() => {
     const docs = [...users]
       .filter(([, d]) => d.expoPushToken !== undefined && d.expoPushToken !== null)
       .filter(([, d]) => op !== '==' || d.expoPushToken === value)
+      .filter(([, d]) => op !== 'in' || (value as unknown[]).includes(d.expoPushToken))
       .map(([id, d]) => ({ id, at: position(d.expoPushToken, id) }))
       .filter(({ at }) => at > start)
       .sort((a, b) => (a.at < b.at ? -1 : 1))
@@ -167,6 +168,15 @@ describe('NotificationModel.upsertPushToken', () => {
       expect(fake.users.get(uid)).toEqual({ name: 'Sam', updatedAt: expect.any(Date) });
     }
     expect(fake.users.get('unrelated')).toEqual(holder(OTHER));
+  });
+
+  it('clears a holder that stored the other spelling of the token', async () => {
+    fake.users.set('caller', holder(OTHER));
+    fake.users.set('a', holder('ExpoPushToken[aaaaaaaaaaaaaaaaaaaaaa]'));
+
+    await NotificationModel.upsertPushToken('caller', TOKEN);
+
+    expect(fake.users.get('a')).toEqual({ name: 'Sam', updatedAt: expect.any(Date) });
   });
 
   it('keeps the token and restamps it when the caller already holds it', async () => {

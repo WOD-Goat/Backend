@@ -1,4 +1,5 @@
 import { firestore } from "../../config/firebase";
+import { canonicalPushToken, pushTokenSpellings } from "./audience";
 import { FieldValue, QueryDocumentSnapshot, Timestamp } from "firebase-admin/firestore";
 
 export type NotificationSegment = 'all' | 'free' | 'athlete_pro' | 'coach';
@@ -106,7 +107,7 @@ class NotificationModel {
       // One write is kept for the caller. Holders beyond the limit are cleared by
       // later registrations.
       const holders = await transaction.get(
-        users.where("expoPushToken", "==", token).limit(MAX_TRANSACTION_WRITES - 1)
+        users.where("expoPushToken", "in", pushTokenSpellings(token)).limit(MAX_TRANSACTION_WRITES - 1)
       );
       if (!user.exists) throw new Error("User not found");
 
@@ -136,7 +137,7 @@ class NotificationModel {
 
     return firestore.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(userRef);
-      if (snapshot.data()?.expoPushToken !== token) return false;
+      if (canonicalPushToken(snapshot.data()?.expoPushToken) !== canonicalPushToken(token)) return false;
 
       transaction.update(userRef, clearedPushTokenFields());
       return true;

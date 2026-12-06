@@ -8,7 +8,9 @@
 import { FieldPath, type DocumentData, type QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { firestore } from '../../config/firebase';
 import {
+  canonicalPushToken,
   classifyRecipient,
+  pushTokenSpellings,
   resolveSharedDevices,
   type Audience,
   type Recipient,
@@ -113,16 +115,18 @@ async function* scanUsers(audience: Audience): AsyncGenerator<StoredUser[]> {
  */
 export async function readTokenHolders(tokens: readonly string[]): Promise<Map<string, string[]>> {
   const holders = new Map<string, string[]>();
-  const snapshots = await inParallelGroups(chunks(tokens, MAX_IN_VALUES), (chunk) =>
+  // Every spelling a token may be stored under is queried; keys are canonical.
+  const spellings = [...new Set(tokens.flatMap(pushTokenSpellings))];
+  const snapshots = await inParallelGroups(chunks(spellings, MAX_IN_VALUES), (chunk) =>
     firestore.collection('users').where('expoPushToken', 'in', chunk).select('expoPushToken').get()
   );
 
   for (const snapshot of snapshots) {
     for (const doc of snapshot.docs) {
-      const token = doc.data().expoPushToken as string;
+      const token = canonicalPushToken(doc.data().expoPushToken as string);
       const list = holders.get(token);
-      if (list) list.push(doc.id);
-      else holders.set(token, [doc.id]);
+      if (!list) holders.set(token, [doc.id]);
+      else if (!list.includes(doc.id)) list.push(doc.id);
     }
   }
   return holders;

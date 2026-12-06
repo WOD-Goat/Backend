@@ -211,6 +211,8 @@ class CampaignModel {
 
     return firestore.runTransaction(async (transaction) => {
       const batch = (await transaction.get(ref)).data() as StoredBatch | undefined;
+      // The same claim again (a retried call) gets its batch, so it is not lost.
+      if (batch?.status === 'claimed' && batch.claimId === claimId) return batch;
       if (batch?.status !== 'pending') return null;
 
       const claimed: StoredBatch = { ...batch, status: 'claimed', claimId, claimedAt: now };

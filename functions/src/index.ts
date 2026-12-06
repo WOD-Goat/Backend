@@ -10,6 +10,9 @@ const expo = new Expo();
 const EXPO_BATCH_SIZE = 100;
 const PAGE_SIZE = 500;
 const DEFAULT_TIMEZONE = "Africa/Cairo";
+// Keep in step with modules/streak/streak.rules.ts (separate package).
+const MAX_REST_DAYS = 2;
+const MAX_GAP_DAYS = MAX_REST_DAYS + 1;
 
 // ─────────────────────────────────────────────
 // HELPERS
@@ -43,11 +46,20 @@ async function sendInBatches(
 
   // Chunks are sent in parallel. Each keeps its own tickets: the nth ticket of
   // a chunk belongs to the nth message of that same chunk, not to completion order.
+  // Never throws, so a push failure cannot stop the caller's writes.
   const sentChunks = await Promise.all(
-    chunks.map(async (chunk) => ({
-      chunk,
-      tickets: await expo.sendPushNotificationsAsync(chunk),
-    }))
+    chunks.map(async (chunk) => {
+      let tickets: ExpoPushTicket[];
+      try {
+        tickets = await expo.sendPushNotificationsAsync(chunk);
+      } catch (err) {
+        logger.error("Push send failed", { error: String(err) });
+        tickets = chunk.map(
+          (): ExpoPushTicket => ({ status: "error", message: String(err) })
+        );
+      }
+      return { chunk, tickets };
+    })
   );
 
   const unregistered: { uid: string; token: string }[] = [];
@@ -183,7 +195,7 @@ export const streakReminder = onSchedule(
       let totalAttempted = 0;
       let totalSucceeded = 0;
       let totalFailed = 0;
-      let lastDocId: string | null = null;
+      let lastDoc: admin.firestore.QueryDocumentSnapshot | null = null;
 
       while (true) {
         let query = db
@@ -191,9 +203,10 @@ export const streakReminder = onSchedule(
           .where("statsSummary.currentStreak", ">", 0)
           .limit(PAGE_SIZE);
 
-        if (lastDocId) {
-          const cursorDoc = await db.collection("users").doc(lastDocId).get();
-          query = query.startAfter(cursorDoc);
+        // The snapshot keeps the values it was read with, so paging is not
+        // affected by the streaks this job resets.
+        if (lastDoc) {
+          query = query.startAfter(lastDoc);
         }
 
         const snapshot = await query.get();
@@ -223,20 +236,20 @@ export const streakReminder = onSchedule(
 
           const hasToken = token && Expo.isExpoPushToken(token);
 
-          if (diff === 1 || diff === 2) {
+          if (diff >= 1 && diff <= MAX_GAP_DAYS) {
             if (hasToken) {
               reminderTokenToUid.set(token!, doc.id);
               reminderMessages.push({
                 to: token!,
-                title: diff === 2 ? "Last chance! ⚠️" : "Don't break your streak! 🔥",
-                body: diff === 2
+                title: diff === MAX_GAP_DAYS ? "Last chance! ⚠️" : "Don't break your streak! 🔥",
+                body: diff === MAX_GAP_DAYS
                   ? `Work out today or your ${streak}-day streak is gone!`
                   : `You haven't worked out yet today. Keep your ${streak}-day streak alive!`,
                 sound: "default",
                 data: { type: "streak_reminder" },
               });
             }
-          } else if (diff >= 3) {
+          } else if (diff > MAX_GAP_DAYS) {
             brokenStreakUids.push(doc.id);
             if (hasToken) {
               brokenStreakTokenToUid.set(token!, doc.id);
@@ -257,11 +270,6 @@ export const streakReminder = onSchedule(
         totalFailed += reminderStats.failed;
 
         if (brokenStreakUids.length > 0) {
-          totalAttempted += brokenStreakMessages.length;
-          const brokenStats = await sendInBatches(brokenStreakMessages, brokenStreakTokenToUid);
-          totalSucceeded += brokenStats.succeeded;
-          totalFailed += brokenStats.failed;
-
           const batch = db.batch();
           for (const uid of brokenStreakUids) {
             batch.update(db.collection("users").doc(uid), {
@@ -271,10 +279,15 @@ export const streakReminder = onSchedule(
           }
           await batch.commit();
           logger.info(`Reset streak for ${brokenStreakUids.length} user(s)`);
+
+          totalAttempted += brokenStreakMessages.length;
+          const brokenStats = await sendInBatches(brokenStreakMessages, brokenStreakTokenToUid);
+          totalSucceeded += brokenStats.succeeded;
+          totalFailed += brokenStats.failed;
         }
 
         if (snapshot.size < PAGE_SIZE) break;
-        lastDocId = snapshot.docs[snapshot.docs.length - 1].id;
+        lastDoc = snapshot.docs[snapshot.docs.length - 1];
       }
 
       logger.info("Streak reminder job completed", {
@@ -290,7 +303,8 @@ export const streakReminder = onSchedule(
 
 // ─────────────────────────────────────────────
 // SCHEDULED FUNCTION — runs daily at midnight Cairo time
-// Resets currentStreak for any user who hasn't worked out in 2+ days (strict reset).
+// Resets currentStreak once MAX_REST_DAYS rest days and the day after them have
+// passed without a workout.
 // ─────────────────────────────────────────────
 
 export const midnightStreakReset = onSchedule(
@@ -299,7 +313,7 @@ export const midnightStreakReset = onSchedule(
     logger.info("midnightStreakReset job started");
 
     let totalReset = 0;
-    let lastDocId: string | null = null;
+    let lastDoc: admin.firestore.QueryDocumentSnapshot | null = null;
 
     while (true) {
       let query = db
@@ -307,9 +321,8 @@ export const midnightStreakReset = onSchedule(
         .where("statsSummary.currentStreak", ">", 0)
         .limit(PAGE_SIZE);
 
-      if (lastDocId) {
-        const cursorDoc = await db.collection("users").doc(lastDocId).get();
-        query = query.startAfter(cursorDoc);
+      if (lastDoc) {
+        query = query.startAfter(lastDoc);
       }
 
       const snapshot = await query.get();
@@ -334,7 +347,7 @@ export const midnightStreakReset = onSchedule(
           (todayInTZ.getTime() - lastDayInTZ.getTime()) / (1000 * 60 * 60 * 24)
         );
 
-        if (diff < 3) continue;
+        if (diff <= MAX_GAP_DAYS) continue;
 
         brokenUids.push(doc.id);
         const token: string | undefined = data.expoPushToken;
@@ -351,8 +364,6 @@ export const midnightStreakReset = onSchedule(
       }
 
       if (brokenUids.length > 0) {
-        await sendInBatches(brokenMessages, brokenTokenToUid);
-
         const batch = db.batch();
         for (const uid of brokenUids) {
           batch.update(db.collection("users").doc(uid), {
@@ -363,10 +374,12 @@ export const midnightStreakReset = onSchedule(
         await batch.commit();
         totalReset += brokenUids.length;
         logger.info(`Reset streak for ${brokenUids.length} user(s)`);
+
+        await sendInBatches(brokenMessages, brokenTokenToUid);
       }
 
       if (snapshot.size < PAGE_SIZE) break;
-      lastDocId = snapshot.docs[snapshot.docs.length - 1].id;
+      lastDoc = snapshot.docs[snapshot.docs.length - 1];
     }
 
     logger.info("midnightStreakReset job completed", { totalReset });

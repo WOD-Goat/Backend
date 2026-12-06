@@ -22,6 +22,7 @@ import {
   toAdminProgramMember,
   toAdminProgramWorkout,
 } from './programViews';
+import { withCurrentStreak } from '../streak/streak.rules';
 
 const VALID_SEGMENTS: NotificationSegment[] = ['all', 'free', 'athlete_pro', 'coach'];
 
@@ -307,7 +308,7 @@ class AdminController {
       coachSubscription: u.coachSubscription || null,
       suspended: u.suspended || false,
       createdAt: u.createdAt,
-      statsSummary: u.statsSummary || null,
+      statsSummary: u.statsSummary ? withCurrentStreak(u.statsSummary, u.timezone) : null,
     };
   }
 

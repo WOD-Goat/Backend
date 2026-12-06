@@ -5,6 +5,7 @@ import { AuthenticatedRequest } from '../../middleware/auth';
 import { firestore } from '../../config/firebase';
 import AssignedWorkout from '../workout/model';
 import { VideoLibraryEntry } from '../../types/user.types';
+import { currentStreakOf } from '../streak/streak.rules';
 
 class CoachController {
     /**
@@ -100,7 +101,7 @@ class CoachController {
                         groups: memberGroupMap.get(uid) || [],
                         programs: memberProgramMap.get(uid) || [],
                         subscription: subscriptionByUid.get(uid) ?? null,
-                        currentStreak: data.statsSummary?.currentStreak ?? 0,
+                        currentStreak: currentStreakOf(data.statsSummary, data.timezone),
                     };
                 })
                 .sort((a, b) => {

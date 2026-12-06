@@ -47,6 +47,9 @@ const expo = new expo_server_sdk_1.default();
 const EXPO_BATCH_SIZE = 100;
 const PAGE_SIZE = 500;
 const DEFAULT_TIMEZONE = "Africa/Cairo";
+// Keep in step with modules/streak/streak.rules.ts (separate package).
+const MAX_REST_DAYS = 2;
+const MAX_GAP_DAYS = MAX_REST_DAYS + 1;
 // ─────────────────────────────────────────────
 // HELPERS
 // ─────────────────────────────────────────────
@@ -59,7 +62,6 @@ function normalizeToUserDate(date, timezone) {
 // BATCH SENDER
 // ─────────────────────────────────────────────
 async function sendInBatches(messages, tokenToUid) {
-    var _a;
     const stats = { succeeded: 0, failed: 0 };
     if (messages.length === 0)
         return stats;
@@ -67,34 +69,54 @@ async function sendInBatches(messages, tokenToUid) {
     for (let i = 0; i < messages.length; i += EXPO_BATCH_SIZE) {
         chunks.push(messages.slice(i, i + EXPO_BATCH_SIZE));
     }
-    const allTickets = [];
-    await Promise.all(chunks.map(async (chunk) => {
-        const tickets = await expo.sendPushNotificationsAsync(chunk);
-        allTickets.push(...tickets);
+    // Chunks are sent in parallel. Each keeps its own tickets: the nth ticket of
+    // a chunk belongs to the nth message of that same chunk, not to completion order.
+    // Never throws, so a push failure cannot stop the caller's writes.
+    const sentChunks = await Promise.all(chunks.map(async (chunk) => {
+        let tickets;
+        try {
+            tickets = await expo.sendPushNotificationsAsync(chunk);
+        }
+        catch (err) {
+            firebase_functions_1.logger.error("Push send failed", { error: String(err) });
+            tickets = chunk.map(() => ({ status: "error", message: String(err) }));
+        }
+        return { chunk, tickets };
     }));
-    const invalidUids = [];
-    for (let i = 0; i < allTickets.length; i++) {
-        const ticket = allTickets[i];
-        if (ticket.status === "ok") {
-            stats.succeeded++;
-        }
-        else {
-            stats.failed++;
-            const token = messages[i].to;
-            if (((_a = ticket.details) === null || _a === void 0 ? void 0 : _a.error) === "DeviceNotRegistered" &&
-                tokenToUid.has(token)) {
-                invalidUids.push(tokenToUid.get(token));
+    const unregistered = [];
+    for (const { chunk, tickets } of sentChunks) {
+        chunk.forEach((message, index) => {
+            var _a;
+            const ticket = tickets[index];
+            if ((ticket === null || ticket === void 0 ? void 0 : ticket.status) === "ok") {
+                stats.succeeded++;
+                return;
             }
-        }
+            stats.failed++;
+            const token = message.to;
+            const uid = tokenToUid.get(token);
+            if (((_a = ticket === null || ticket === void 0 ? void 0 : ticket.details) === null || _a === void 0 ? void 0 : _a.error) === "DeviceNotRegistered" && uid) {
+                unregistered.push({ uid, token });
+            }
+        });
     }
-    // Clean up stale tokens
-    if (invalidUids.length > 0) {
+    // Clean up stale tokens, only where the user still holds the token that failed
+    // (they may have registered a new device since the message was built).
+    if (unregistered.length > 0) {
         const { FieldValue } = admin.firestore;
-        await Promise.all(invalidUids.map((uid) => db.collection("users").doc(uid).update({
-            expoPushToken: FieldValue.delete(),
-            updatedAt: new Date(),
+        const removed = await Promise.all(unregistered.map(({ uid, token }) => db.runTransaction(async (tx) => {
+            var _a;
+            const ref = db.collection("users").doc(uid);
+            const snap = await tx.get(ref);
+            if (!snap.exists || ((_a = snap.data()) === null || _a === void 0 ? void 0 : _a.expoPushToken) !== token)
+                return false;
+            tx.update(ref, {
+                expoPushToken: FieldValue.delete(),
+                updatedAt: new Date(),
+            });
+            return true;
         })));
-        firebase_functions_1.logger.info(`Removed ${invalidUids.length} stale push token(s)`);
+        firebase_functions_1.logger.info(`Removed ${removed.filter(Boolean).length} stale push token(s)`);
     }
     return stats;
 }
@@ -171,15 +193,16 @@ exports.streakReminder = (0, scheduler_1.onSchedule)({ schedule: "0 20 * * *", t
         let totalAttempted = 0;
         let totalSucceeded = 0;
         let totalFailed = 0;
-        let lastDocId = null;
+        let lastDoc = null;
         while (true) {
             let query = db
                 .collection("users")
                 .where("statsSummary.currentStreak", ">", 0)
                 .limit(PAGE_SIZE);
-            if (lastDocId) {
-                const cursorDoc = await db.collection("users").doc(lastDocId).get();
-                query = query.startAfter(cursorDoc);
+            // The snapshot keeps the values it was read with, so paging is not
+            // affected by the streaks this job resets.
+            if (lastDoc) {
+                query = query.startAfter(lastDoc);
             }
             const snapshot = await query.get();
             if (snapshot.empty)
@@ -201,13 +224,13 @@ exports.streakReminder = (0, scheduler_1.onSchedule)({ schedule: "0 20 * * *", t
                 const lastDayInTZ = normalizeToUserDate(lastWorkoutDate.toDate(), tz);
                 const diff = Math.floor((todayInTZ.getTime() - lastDayInTZ.getTime()) / (1000 * 60 * 60 * 24));
                 const hasToken = token && expo_server_sdk_1.default.isExpoPushToken(token);
-                if (diff === 1 || diff === 2) {
+                if (diff >= 1 && diff <= MAX_GAP_DAYS) {
                     if (hasToken) {
                         reminderTokenToUid.set(token, doc.id);
                         reminderMessages.push({
                             to: token,
-                            title: diff === 2 ? "Last chance! ⚠️" : "Don't break your streak! 🔥",
-                            body: diff === 2
+                            title: diff === MAX_GAP_DAYS ? "Last chance! ⚠️" : "Don't break your streak! 🔥",
+                            body: diff === MAX_GAP_DAYS
                                 ? `Work out today or your ${streak}-day streak is gone!`
                                 : `You haven't worked out yet today. Keep your ${streak}-day streak alive!`,
                             sound: "default",
@@ -215,7 +238,7 @@ exports.streakReminder = (0, scheduler_1.onSchedule)({ schedule: "0 20 * * *", t
                         });
                     }
                 }
-                else if (diff >= 3) {
+                else if (diff > MAX_GAP_DAYS) {
                     brokenStreakUids.push(doc.id);
                     if (hasToken) {
                         brokenStreakTokenToUid.set(token, doc.id);
@@ -234,10 +257,6 @@ exports.streakReminder = (0, scheduler_1.onSchedule)({ schedule: "0 20 * * *", t
             totalSucceeded += reminderStats.succeeded;
             totalFailed += reminderStats.failed;
             if (brokenStreakUids.length > 0) {
-                totalAttempted += brokenStreakMessages.length;
-                const brokenStats = await sendInBatches(brokenStreakMessages, brokenStreakTokenToUid);
-                totalSucceeded += brokenStats.succeeded;
-                totalFailed += brokenStats.failed;
                 const batch = db.batch();
                 for (const uid of brokenStreakUids) {
                     batch.update(db.collection("users").doc(uid), {
@@ -247,10 +266,14 @@ exports.streakReminder = (0, scheduler_1.onSchedule)({ schedule: "0 20 * * *", t
                 }
                 await batch.commit();
                 firebase_functions_1.logger.info(`Reset streak for ${brokenStreakUids.length} user(s)`);
+                totalAttempted += brokenStreakMessages.length;
+                const brokenStats = await sendInBatches(brokenStreakMessages, brokenStreakTokenToUid);
+                totalSucceeded += brokenStats.succeeded;
+                totalFailed += brokenStats.failed;
             }
             if (snapshot.size < PAGE_SIZE)
                 break;
-            lastDocId = snapshot.docs[snapshot.docs.length - 1].id;
+            lastDoc = snapshot.docs[snapshot.docs.length - 1];
         }
         firebase_functions_1.logger.info("Streak reminder job completed", {
             attempted: totalAttempted,
@@ -265,21 +288,21 @@ exports.streakReminder = (0, scheduler_1.onSchedule)({ schedule: "0 20 * * *", t
 });
 // ─────────────────────────────────────────────
 // SCHEDULED FUNCTION — runs daily at midnight Cairo time
-// Resets currentStreak for any user who hasn't worked out in 2+ days (strict reset).
+// Resets currentStreak once MAX_REST_DAYS rest days and the day after them have
+// passed without a workout.
 // ─────────────────────────────────────────────
 exports.midnightStreakReset = (0, scheduler_1.onSchedule)({ schedule: "0 0 * * *", timeZone: "Africa/Cairo" }, async (_event) => {
     var _a, _b, _c;
     firebase_functions_1.logger.info("midnightStreakReset job started");
     let totalReset = 0;
-    let lastDocId = null;
+    let lastDoc = null;
     while (true) {
         let query = db
             .collection("users")
             .where("statsSummary.currentStreak", ">", 0)
             .limit(PAGE_SIZE);
-        if (lastDocId) {
-            const cursorDoc = await db.collection("users").doc(lastDocId).get();
-            query = query.startAfter(cursorDoc);
+        if (lastDoc) {
+            query = query.startAfter(lastDoc);
         }
         const snapshot = await query.get();
         if (snapshot.empty)
@@ -297,7 +320,7 @@ exports.midnightStreakReset = (0, scheduler_1.onSchedule)({ schedule: "0 0 * * *
             const todayInTZ = normalizeToUserDate(new Date(), tz);
             const lastDayInTZ = normalizeToUserDate(lastWorkoutDate.toDate(), tz);
             const diff = Math.floor((todayInTZ.getTime() - lastDayInTZ.getTime()) / (1000 * 60 * 60 * 24));
-            if (diff < 3)
+            if (diff <= MAX_GAP_DAYS)
                 continue;
             brokenUids.push(doc.id);
             const token = data.expoPushToken;
@@ -313,7 +336,6 @@ exports.midnightStreakReset = (0, scheduler_1.onSchedule)({ schedule: "0 0 * * *
             }
         }
         if (brokenUids.length > 0) {
-            await sendInBatches(brokenMessages, brokenTokenToUid);
             const batch = db.batch();
             for (const uid of brokenUids) {
                 batch.update(db.collection("users").doc(uid), {
@@ -324,10 +346,11 @@ exports.midnightStreakReset = (0, scheduler_1.onSchedule)({ schedule: "0 0 * * *
             await batch.commit();
             totalReset += brokenUids.length;
             firebase_functions_1.logger.info(`Reset streak for ${brokenUids.length} user(s)`);
+            await sendInBatches(brokenMessages, brokenTokenToUid);
         }
         if (snapshot.size < PAGE_SIZE)
             break;
-        lastDocId = snapshot.docs[snapshot.docs.length - 1].id;
+        lastDoc = snapshot.docs[snapshot.docs.length - 1];
     }
     firebase_functions_1.logger.info("midnightStreakReset job completed", { totalReset });
 });

@@ -41,43 +41,53 @@ async function sendInBatches(
     chunks.push(messages.slice(i, i + EXPO_BATCH_SIZE));
   }
 
-  const allTickets: ExpoPushTicket[] = [];
-  await Promise.all(
-    chunks.map(async (chunk) => {
-      const tickets = await expo.sendPushNotificationsAsync(chunk);
-      allTickets.push(...tickets);
-    })
+  // Chunks are sent in parallel. Each keeps its own tickets: the nth ticket of
+  // a chunk belongs to the nth message of that same chunk, not to completion order.
+  const sentChunks = await Promise.all(
+    chunks.map(async (chunk) => ({
+      chunk,
+      tickets: await expo.sendPushNotificationsAsync(chunk),
+    }))
   );
 
-  const invalidUids: string[] = [];
-  for (let i = 0; i < allTickets.length; i++) {
-    const ticket = allTickets[i];
-    if (ticket.status === "ok") {
-      stats.succeeded++;
-    } else {
-      stats.failed++;
-      const token = messages[i].to as string;
-      if (
-        ticket.details?.error === "DeviceNotRegistered" &&
-        tokenToUid.has(token)
-      ) {
-        invalidUids.push(tokenToUid.get(token)!);
+  const unregistered: { uid: string; token: string }[] = [];
+  for (const { chunk, tickets } of sentChunks) {
+    chunk.forEach((message, index) => {
+      const ticket: ExpoPushTicket | undefined = tickets[index];
+      if (ticket?.status === "ok") {
+        stats.succeeded++;
+        return;
       }
-    }
+      stats.failed++;
+      const token = message.to as string;
+      const uid = tokenToUid.get(token);
+      if (ticket?.details?.error === "DeviceNotRegistered" && uid) {
+        unregistered.push({ uid, token });
+      }
+    });
   }
 
-  // Clean up stale tokens
-  if (invalidUids.length > 0) {
+  // Clean up stale tokens, only where the user still holds the token that failed
+  // (they may have registered a new device since the message was built).
+  if (unregistered.length > 0) {
     const { FieldValue } = admin.firestore;
-    await Promise.all(
-      invalidUids.map((uid) =>
-        db.collection("users").doc(uid).update({
-          expoPushToken: FieldValue.delete(),
-          updatedAt: new Date(),
+    const removed = await Promise.all(
+      unregistered.map(({ uid, token }) =>
+        db.runTransaction(async (tx) => {
+          const ref = db.collection("users").doc(uid);
+          const snap = await tx.get(ref);
+          if (!snap.exists || snap.data()?.expoPushToken !== token) return false;
+          tx.update(ref, {
+            expoPushToken: FieldValue.delete(),
+            updatedAt: new Date(),
+          });
+          return true;
         })
       )
     );
-    logger.info(`Removed ${invalidUids.length} stale push token(s)`);
+    logger.info(
+      `Removed ${removed.filter(Boolean).length} stale push token(s)`
+    );
   }
 
   return stats;

@@ -1,5 +1,5 @@
 import { firestore } from "../../config/firebase";
-import { FieldValue, Timestamp } from "firebase-admin/firestore";
+import { FieldValue, QueryDocumentSnapshot, Timestamp } from "firebase-admin/firestore";
 
 export type NotificationSegment = 'all' | 'free' | 'athlete_pro' | 'coach';
 
@@ -13,6 +13,17 @@ export interface UserTokenRecord {
   subscriptionStatus: string | null;
   subscriptionEntitlements: string[];
   userType: string;
+}
+
+const MAX_TRANSACTION_WRITES = 500;
+
+/** User doc update that removes the stored push token. */
+export function clearedPushTokenFields() {
+  return {
+    expoPushToken: FieldValue.delete(),
+    expoPushTokenUpdatedAt: FieldValue.delete(),
+    updatedAt: new Date(),
+  };
 }
 
 class NotificationModel {
@@ -37,7 +48,9 @@ class NotificationModel {
     pageSize: number = 500,
     segment: NotificationSegment = 'all'
   ): AsyncGenerator<UserTokenRecord[]> {
-    let lastDocId: string | null = null;
+    // The snapshot from the page itself: it keeps the values the query orders by,
+    // even if the token is removed from the doc before the next page is read.
+    let cursor: QueryDocumentSnapshot | null = null;
 
     while (true) {
       let query = firestore
@@ -45,9 +58,8 @@ class NotificationModel {
         .where("expoPushToken", "!=", null)
         .limit(pageSize);
 
-      if (lastDocId) {
-        const cursorDoc = await firestore.collection("users").doc(lastDocId).get();
-        query = query.startAfter(cursorDoc);
+      if (cursor) {
+        query = query.startAfter(cursor);
       }
 
       const snapshot = await query.get();
@@ -77,21 +89,57 @@ class NotificationModel {
       }
 
       if (snapshot.size < pageSize) break;
-      lastDocId = snapshot.docs[snapshot.docs.length - 1].id;
+      cursor = snapshot.docs[snapshot.docs.length - 1];
     }
   }
 
+  /**
+   * Gives the token to this user and removes it from every other user holding
+   * it, in one transaction. Throws, changing nothing, if the user does not exist.
+   */
   static async upsertPushToken(uid: string, token: string): Promise<void> {
-    await firestore.collection("users").doc(uid).update({
-      expoPushToken: token,
-      updatedAt: new Date(),
+    const users = firestore.collection("users");
+    const userRef = users.doc(uid);
+
+    await firestore.runTransaction(async (transaction) => {
+      const user = await transaction.get(userRef);
+      // One write is kept for the caller. Holders beyond the limit are cleared by
+      // later registrations.
+      const holders = await transaction.get(
+        users.where("expoPushToken", "==", token).limit(MAX_TRANSACTION_WRITES - 1)
+      );
+      if (!user.exists) throw new Error("User not found");
+
+      for (const holder of holders.docs) {
+        if (holder.id !== uid) transaction.update(holder.ref, clearedPushTokenFields());
+      }
+
+      const now = new Date();
+      transaction.update(userRef, {
+        expoPushToken: token,
+        expoPushTokenUpdatedAt: now,
+        updatedAt: now,
+      });
     });
   }
 
   static async removePushToken(uid: string): Promise<void> {
-    await firestore.collection("users").doc(uid).update({
-      expoPushToken: FieldValue.delete(),
-      updatedAt: new Date(),
+    await firestore.collection("users").doc(uid).update(clearedPushTokenFields());
+  }
+
+  /**
+   * Removes the token only if it is still the user's current one, so a token
+   * registered after a send started is kept. Returns whether it was removed.
+   */
+  static async removePushTokenIfCurrent(uid: string, token: string): Promise<boolean> {
+    const userRef = firestore.collection("users").doc(uid);
+
+    return firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(userRef);
+      if (snapshot.data()?.expoPushToken !== token) return false;
+
+      transaction.update(userRef, clearedPushTokenFields());
+      return true;
     });
   }
 }

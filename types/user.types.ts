@@ -48,6 +48,8 @@ export interface UserData {
   updatedAt?: Date;
   refreshTokens?: Array<{ token: string; expiry: string }>;
   expoPushToken?: string;
+  /** When the stored push token was last registered. Never returned by the API. */
+  expoPushTokenUpdatedAt?: Date;
   timezone?: string;
   groupMemberships?: Record<string, { name: string }>;
   subscription?: SubscriptionData | null;

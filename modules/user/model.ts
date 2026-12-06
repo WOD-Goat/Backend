@@ -1,6 +1,7 @@
 import { firestore, auth } from "../../config/firebase";
 import { UserData, SubscriptionData, CoachApplicationData, CoachSubscriptionData } from "../../types/user.types";
 import Group from "../group/model";
+import { clearedPushTokenFields } from "../notification/model";
 
 class User {
   uid: string | null;
@@ -346,20 +347,23 @@ class User {
     }
   }
 
-  // Clear refresh token(s) — pass a specific token to log out one session, or omit to log out all
+  // Clear refresh token(s) — pass a specific token to log out one session, or omit to log out all.
+  // The push token is removed too, unless the given token is not one of this user's.
   static async clearRefreshToken(uid: string, refreshToken?: string): Promise<void> {
     try {
       let tokens: Array<{ token: string; expiry: string }> = [];
+      let endsSession = !refreshToken;
 
       if (refreshToken) {
         const doc = await firestore.collection("users").doc(uid).get();
         const userData = doc.data() as UserData;
-        tokens = (userData?.refreshTokens || []).filter(
-          (t) => t.token !== refreshToken,
-        );
+        const stored = userData?.refreshTokens || [];
+        tokens = stored.filter((t) => t.token !== refreshToken);
+        endsSession = tokens.length < stored.length;
       }
 
       await firestore.collection("users").doc(uid).update({
+        ...(endsSession && clearedPushTokenFields()),
         refreshTokens: tokens,
         updatedAt: new Date(),
       });

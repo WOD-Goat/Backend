@@ -1,5 +1,5 @@
 import Expo, { ExpoPushMessage, ExpoPushTicket } from "expo-server-sdk";
-import NotificationModel, { NotificationSegment, UserTokenRecord } from "./model";
+import NotificationModel, { NotificationSegment } from "./model";
 
 const expo = new Expo();
 const EXPO_BATCH_SIZE = 100;
@@ -9,6 +9,13 @@ export interface NotificationResult {
   succeeded: number;
   failed: number;
   invalidTokens: string[];
+}
+
+/** A message kept together with the user and token it was built for. */
+interface OutgoingMessage {
+  uid: string;
+  token: string;
+  message: ExpoPushMessage;
 }
 
 export class NotificationService {
@@ -34,17 +41,21 @@ export class NotificationService {
     };
 
     for await (const users of NotificationModel.getUsersWithTokensPaginated(500, segment)) {
-      const messages: ExpoPushMessage[] = users
+      const outgoing: OutgoingMessage[] = users
         .filter((u) => Expo.isExpoPushToken(u.expoPushToken))
         .map((u) => ({
-          to: u.expoPushToken,
-          title,
-          body,
-          data: data || {},
-          sound: "default" as const,
+          uid: u.uid,
+          token: u.expoPushToken,
+          message: {
+            to: u.expoPushToken,
+            title,
+            body,
+            data: data || {},
+            sound: "default" as const,
+          },
         }));
 
-      const pageResult = await this.sendInBatches(messages, users);
+      const pageResult = await this.sendInBatches(outgoing);
       result.attempted += pageResult.attempted;
       result.succeeded += pageResult.succeeded;
       result.failed += pageResult.failed;
@@ -55,59 +66,54 @@ export class NotificationService {
   }
 
   private static async sendInBatches(
-    messages: ExpoPushMessage[],
-    users: UserTokenRecord[]
+    outgoing: OutgoingMessage[]
   ): Promise<NotificationResult> {
     const result: NotificationResult = {
-      attempted: messages.length,
+      attempted: outgoing.length,
       succeeded: 0,
       failed: 0,
       invalidTokens: [],
     };
 
-    if (messages.length === 0) return result;
+    if (outgoing.length === 0) return result;
 
-    const tokenToUid = new Map<string, string>();
-    for (const user of users) {
-      tokenToUid.set(user.expoPushToken, user.uid);
+    const chunks: OutgoingMessage[][] = [];
+    for (let i = 0; i < outgoing.length; i += EXPO_BATCH_SIZE) {
+      chunks.push(outgoing.slice(i, i + EXPO_BATCH_SIZE));
     }
 
-    const chunks: ExpoPushMessage[][] = [];
-    for (let i = 0; i < messages.length; i += EXPO_BATCH_SIZE) {
-      chunks.push(messages.slice(i, i + EXPO_BATCH_SIZE));
-    }
-
-    const allTickets: ExpoPushTicket[] = [];
-    await Promise.all(
-      chunks.map(async (chunk) => {
-        const tickets = await expo.sendPushNotificationsAsync(chunk);
-        allTickets.push(...tickets);
-      })
+    // Chunks are sent in parallel. Each keeps its own tickets, because the nth
+    // ticket belongs to the nth message of that chunk only.
+    const sentChunks = await Promise.all(
+      chunks.map(async (chunk) => ({
+        chunk,
+        tickets: await expo.sendPushNotificationsAsync(chunk.map((o) => o.message)),
+      }))
     );
 
-    const invalidUids: string[] = [];
-    for (let i = 0; i < allTickets.length; i++) {
-      const ticket = allTickets[i];
-      if (ticket.status === "ok") {
-        result.succeeded++;
-      } else {
-        result.failed++;
-        const token = messages[i].to as string;
-        if (
-          ticket.details?.error === "DeviceNotRegistered" &&
-          tokenToUid.has(token)
-        ) {
-          invalidUids.push(tokenToUid.get(token)!);
+    const unregistered: OutgoingMessage[] = [];
+    for (const { chunk, tickets } of sentChunks) {
+      chunk.forEach((sent, index) => {
+        const ticket: ExpoPushTicket | undefined = tickets[index];
+        if (ticket?.status === "ok") {
+          result.succeeded++;
+          return;
         }
-      }
+        result.failed++;
+        if (ticket?.details?.error === "DeviceNotRegistered") {
+          unregistered.push(sent);
+        }
+      });
     }
 
-    if (invalidUids.length > 0) {
-      result.invalidTokens.push(...invalidUids);
-      await Promise.all(
-        invalidUids.map((uid) => NotificationModel.removePushToken(uid))
-      );
-    }
+    const removed = await Promise.all(
+      unregistered.map(({ uid, token }) =>
+        NotificationModel.removePushTokenIfCurrent(uid, token)
+      )
+    );
+    result.invalidTokens.push(
+      ...unregistered.filter((_, index) => removed[index]).map(({ uid }) => uid)
+    );
 
     return result;
   }

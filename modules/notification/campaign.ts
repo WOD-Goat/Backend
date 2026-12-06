@@ -41,6 +41,9 @@ export type BatchStatus = 'pending' | 'claimed' | 'done' | 'failed_request' | 'u
 /** What Expo answered for one message. */
 export type TicketRecord = { status: 'ok'; id: string | null } | { status: 'error'; error: string | null };
 
+/** What Expo reported for one accepted message. `removed`: users whose token was cleared because of it. */
+export type ReceiptRecord = { status: 'ok' } | { status: 'error'; error: string | null; removed: number };
+
 /** A failure kept for audit. Codes only: Expo error texts can quote tokens. */
 export interface BatchError {
   stage: 'recheck' | 'request';
@@ -60,6 +63,8 @@ export interface StoredBatch {
   completedAt?: Date;
   /** Same order as `messages`; null for a message without a ticket. */
   tickets?: (TicketRecord | null)[];
+  /** Same order as `messages`; null until Expo has a receipt for the message. */
+  receipts?: (ReceiptRecord | null)[];
   /** The latest failure. */
   error?: BatchError;
 }
@@ -251,6 +256,45 @@ export function checkSend(
     return 'CONFIRMATION_MISMATCH';
   }
   return null;
+}
+
+/** Receipts are available this long after a campaign is complete. */
+export const RECEIPT_DELAY_MS = 15 * 60 * 1000;
+
+/**
+ * Why delivery cannot be checked yet, or null if it can. `availableAt` is null
+ * while sending is not finished.
+ */
+export function checkReceiptsReady(campaign: DocumentData, now: Date): { availableAt: string | null } | null {
+  const completedAt = campaign.status === 'sent' ? toInstant(campaign.completedAt) : null;
+  if (completedAt === null) return { availableAt: null };
+  const availableAt = new Date(completedAt.getTime() + RECEIPT_DELAY_MS);
+  return now.getTime() < availableAt.getTime() ? { availableAt: availableAt.toISOString() } : null;
+}
+
+export interface ReceiptTotals {
+  delivered: number;
+  errors: number;
+  tokensRemoved: number;
+  pending: number;
+}
+
+/** Totals over the stored tickets and receipts of the batches. Only accepted messages count. */
+export function receiptTotals(batches: readonly Pick<StoredBatch, 'tickets' | 'receipts'>[]): ReceiptTotals {
+  const totals: ReceiptTotals = { delivered: 0, errors: 0, tokensRemoved: 0, pending: 0 };
+  for (const { tickets = [], receipts = [] } of batches) {
+    tickets.forEach((ticket, index) => {
+      if (ticket?.status !== 'ok' || ticket.id === null) return;
+      const receipt = receipts[index];
+      if (!receipt) totals.pending++;
+      else if (receipt.status === 'ok') totals.delivered++;
+      else {
+        totals.errors++;
+        totals.tokensRemoved += receipt.removed;
+      }
+    });
+  }
+  return totals;
 }
 
 /** Logs without the error object, which could quote stored values such as push tokens. */

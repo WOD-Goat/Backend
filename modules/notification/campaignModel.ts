@@ -24,6 +24,8 @@ import {
   type CampaignStatus,
   type DraftBatch,
   type ExcludedChunk,
+  type ReceiptRecord,
+  type ReceiptTotals,
   type SendConfirmation,
   type SendRejection,
   type StoredBatch,
@@ -275,6 +277,35 @@ class CampaignModel {
       };
       writeOutcome(transaction, id, current, expired, now, by);
     });
+  }
+
+  /** Every batch doc, in order. They hold push tokens: never answer with them. */
+  static async listBatches(id: string): Promise<StoredBatch[]> {
+    const snapshot = await campaigns().doc(id).collection('batches').get();
+    return snapshot.docs.map((doc) => doc.data() as StoredBatch).sort((a, b) => a.index - b.index);
+  }
+
+  /** Replaces the receipts of one batch; the campaign totals are saved by `saveReceiptTotals`. */
+  static async saveReceipts(id: string, index: number, receipts: (ReceiptRecord | null)[]): Promise<void> {
+    await batchRef(id, index).update({ receipts });
+  }
+
+  static async saveReceiptTotals(id: string, totals: ReceiptTotals, checkedAt: Date): Promise<void> {
+    await campaigns().doc(id).update({ receipts: { ...totals, checkedAt } });
+  }
+
+  /**
+   * Up to `limit` + 1 campaigns, newest first, after the campaign `cursor` if it
+   * exists (an unknown cursor starts from the newest).
+   */
+  static async list(limit: number, cursor: string | null): Promise<{ id: string; data: DocumentData }[]> {
+    let query = campaigns().orderBy('createdAt', 'desc');
+    if (cursor !== null) {
+      const after = await campaigns().doc(cursor).get();
+      if (after.exists) query = query.startAfter(after);
+    }
+    const snapshot = await query.limit(limit + 1).get();
+    return snapshot.docs.map((doc) => ({ id: doc.id, data: doc.data() }));
   }
 
   /** Current name and email of the users that still exist, by id. */

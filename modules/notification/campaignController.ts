@@ -9,6 +9,7 @@ import { confirmToken, parseAudience, parseMessage } from './audience';
 import {
   CAMPAIGN_TTL_MS,
   RECIPIENTS_PAGE_SIZE,
+  checkReceiptsReady,
   chunkEntries,
   encodeListCursor,
   initialProgress,
@@ -24,6 +25,7 @@ import {
   type SendRejection,
 } from './campaign';
 import CampaignModel from './campaignModel';
+import { checkReceipts, receiptSettings } from './campaignReceipts';
 import { sendPendingBatches, sendSettings } from './campaignSend';
 import { resolveRecipients } from './recipients';
 
@@ -41,6 +43,9 @@ async function findCampaign(id: string) {
 const notFound = (res: Response) => {
   res.status(404).json({ success: false, message: 'Campaign not found' });
 };
+
+const LIST_LIMIT_DEFAULT = 20;
+const LIST_LIMIT_MAX = 100;
 
 const SEND_REJECTIONS: Record<SendRejection, { status: number; message: string }> = {
   CAMPAIGN_NOT_DRAFT: { status: 409, message: 'The campaign is already sending or sent' },
@@ -261,6 +266,65 @@ class CampaignController {
     } catch (error) {
       logFailure('listCampaignRecipients', error);
       res.status(500).json({ success: false, message: 'Failed to fetch campaign recipients' });
+    }
+  }
+
+  // POST /api/admin/notifications/campaigns/:id/receipts
+  static async receipts(req: Request<{ id: string }>, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const campaign = await findCampaign(id);
+      if (!campaign) return notFound(res);
+
+      const early = checkReceiptsReady(campaign, receiptSettings.now());
+      if (early) {
+        res.status(409).json({
+          success: false,
+          code: 'TOO_EARLY',
+          message: 'Delivery cannot be checked yet',
+          availableAt: early.availableAt,
+        });
+        return;
+      }
+
+      const { delivered, errors, tokensRemoved, pending } = await checkReceipts(id);
+      res.status(200).json({ success: true, delivered, errors, tokensRemoved, pending });
+    } catch (error) {
+      logFailure('checkCampaignReceipts', error);
+      res.status(500).json({ success: false, message: 'Failed to check delivery' });
+    }
+  }
+
+  // GET /api/admin/notifications/campaigns?limit=&cursor=
+  static async list(req: Request, res: Response): Promise<void> {
+    try {
+      const { limit: rawLimit, cursor } = req.query;
+      // 0 stands for any value that is not a whole number.
+      const limit =
+        rawLimit === undefined
+          ? LIST_LIMIT_DEFAULT
+          : typeof rawLimit === 'string' && /^\d{1,9}$/.test(rawLimit)
+            ? Number(rawLimit)
+            : 0;
+      if (limit < 1 || limit > LIST_LIMIT_MAX) {
+        res.status(400).json({ success: false, message: `limit must be between 1 and ${LIST_LIMIT_MAX}` });
+        return;
+      }
+      if (cursor !== undefined && (typeof cursor !== 'string' || !CAMPAIGN_ID.test(cursor))) {
+        res.status(400).json({ success: false, message: 'cursor is not valid' });
+        return;
+      }
+
+      const rows = await CampaignModel.list(limit, cursor ?? null);
+      const page = rows.slice(0, limit);
+      res.status(200).json({
+        success: true,
+        items: page.map(({ id, data }) => toCampaignView(id, data)),
+        nextCursor: rows.length > limit ? page[page.length - 1].id : null,
+      });
+    } catch (error) {
+      logFailure('listCampaigns', error);
+      res.status(500).json({ success: false, message: 'Failed to fetch campaigns' });
     }
   }
 }

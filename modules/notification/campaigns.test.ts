@@ -781,10 +781,12 @@ describe('admin campaign routes', () => {
     expect(routes.map((r) => [Object.keys(r.methods)[0], r.path])).toEqual([
       ['get', '/users'],
       ['post', '/notifications/campaigns'],
+      ['get', '/notifications/campaigns'],
       ['get', '/notifications/campaigns/:id'],
       ['get', '/notifications/campaigns/:id/recipients'],
       ['post', '/notifications/campaigns/:id/send'],
       ['post', '/notifications/campaigns/:id/continue'],
+      ['post', '/notifications/campaigns/:id/receipts'],
     ]);
     for (const route of routes) expect(route.stack[0].handle).toBe(adminAuth);
   });

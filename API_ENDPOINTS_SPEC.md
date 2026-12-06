@@ -2081,10 +2081,10 @@ An unknown campaign id (including any value that is not alphanumeric) is `404` `
 - `confirmToken` is returned only by Create Campaign. `counts` stay as at preview; users skipped while sending are counted in `progress.skipped`.
 - **Errors**: `404` `Campaign not found`; `500` `Failed to fetch campaign`
 
-### 8. Check Campaign Delivery (planned)
+### 8. Check Campaign Delivery
 - **POST** `/api/admin/notifications/campaigns/:id/receipts`
 - **Input**: None
-- Available 15 minutes after `completedAt`. Reads the Expo receipts and removes the token of users reported as `DeviceNotRegistered`, only if it is still their current token. May be called again.
+- Available 15 minutes after `completedAt`. Reads the Expo receipts and removes the token of users reported as `DeviceNotRegistered`, only if it is still their current token. May be called again: receipts are stored as they arrive, so a message is counted and its token removed once, and a request to Expo that fails or takes more than 10 seconds only leaves its messages in `pending` until the next call.
 - **Output** (200): totals over the campaign. `delivered`, `errors` and `pending` count messages Expo accepted (`pending`: no receipt available); `tokensRemoved` counts users whose token was removed because of a receipt.
 ```json
 {
@@ -2097,9 +2097,9 @@ An unknown campaign id (including any value that is not alphanumeric) is `404` `
 ```
 - **Errors**: `404` `Campaign not found`; `409` `TOO_EARLY`; `500` `Failed to check delivery`
 
-### 9. List Campaigns (planned)
+### 9. List Campaigns
 - **GET** `/api/admin/notifications/campaigns`
-- **Query**: `limit` (default 20, 1-100), `cursor` (a campaign id returned as `nextCursor`; unknown values are ignored)
+- **Query**: `limit` (default 20, a whole number from 1 to 100), `cursor` (a campaign id returned as `nextCursor`; an id that matches no campaign is ignored)
 - **Output** (200): all campaigns, drafts included, newest first (`createdAt` desc). Each item has the fields of `campaign` in Get Campaign.
 ```json
 {
@@ -2108,7 +2108,8 @@ An unknown campaign id (including any value that is not alphanumeric) is `404` `
   "nextCursor": null
 }
 ```
-- **Errors**: `500` `Failed to fetch campaigns`
+- `nextCursor` is `null` on the last page.
+- **Errors**: `400` `limit must be between 1 and 100` or `cursor is not valid` (not an alphanumeric id); `500` `Failed to fetch campaigns`
 
 ---
 

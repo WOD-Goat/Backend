@@ -7,7 +7,9 @@ import { ProgramRequest } from './middleware';
 import { firestore } from '../../config/firebase';
 import WorkoutController from '../workout/controller';
 import { StreakService } from '../streak/streak.service';
-import { readMembersProgress } from './progressReads';
+import { readMembersProgress, resolveMembers } from './progressReads';
+import { toMemberRead } from './memberState';
+import { countDayActivity } from './dayActivity';
 import { isLegacyMember } from './progressMapping';
 import { parseSkipBody } from './skip';
 import { parseMoveBody } from './move';
@@ -430,6 +432,49 @@ class ProgramController {
         } catch (error: any) {
             console.error('Error in getProgramMembers:', error);
             return res.status(500).json({ success: false, message: 'Failed to fetch program members', error: error.message });
+        }
+    }
+
+    /** Per-day member counts for the coach's editor. Nothing is written. */
+    static async getDayActivity(req: ProgramRequest, res: Response) {
+        try {
+            const { id } = req.params;
+            const [found, members] = await Promise.all([
+                Program.getWithSnapshot(id),
+                ProgramMember.getEvery(id),
+            ]);
+            if (!found) {
+                return res.status(404).json({ success: false, message: 'Program not found' });
+            }
+
+            const userDocs = members.length
+                ? await firestore.getAll(...members.map(m => firestore.collection('users').doc(m.userId)))
+                : [];
+            const now = new Date();
+            const resolved = await resolveMembers({
+                program: found.snapshot,
+                members: members.map((m, i) => ({
+                    userId: m.userId,
+                    memberData: m.stored,
+                    timezone: userDocs[i].data()?.timezone,
+                })),
+                now,
+            });
+
+            // A member whose stored progress cannot be used is on no known day.
+            const activity = resolved.flatMap(({ resolved: member, label, today, timezone }) => {
+                const read = toMemberRead(member, { today, timezone, now });
+                if (member.status !== 'ok' || read.problem !== null) {
+                    console.error(`Unresolvable progress (${label}): ${read.problem}`);
+                    return [];
+                }
+                return [{ progress: read.progress, notStarted: today < member.state.startLocalDate }];
+            });
+
+            return res.status(200).json({ success: true, data: countDayActivity(activity) });
+        } catch (error: any) {
+            console.error('Error in getDayActivity:', error);
+            return res.status(500).json({ success: false, message: 'Failed to fetch day activity', error: error.message });
         }
     }
 

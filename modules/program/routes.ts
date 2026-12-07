@@ -41,6 +41,7 @@ router.post('/:id/members/:userId/move', verifyToken, requireProgramAdmin, Progr
 router.post('/:id/members/:userId/reset', verifyToken, requireProgramAdmin, ProgramController.resetMemberProgress);
 
 // ─── Program day-workouts ───
+router.get('/:id/day-activity', verifyToken, requireProgramAdmin, ProgramController.getDayActivity);
 router.post('/:id/workouts', verifyToken, requireProgramAdmin, ProgramController.createProgramWorkout);
 router.get('/:id/workouts', verifyToken, ProgramController.getProgramWorkouts);
 router.get('/:id/workouts/:workoutId', verifyToken, ProgramController.getProgramWorkoutById);

@@ -1272,6 +1272,12 @@ export class ProgramMember {
     /**
      * Get a page of member docs for a program's roster (used by the coach admin view).
      */
+    /** Every member of the program, in no particular order. */
+    static async getEvery(programId: string): Promise<StoredProgramMember[]> {
+        const snap = await firestore.collection('programs').doc(programId).collection('members').get();
+        return snap.docs.map(doc => toStoredMember(doc.data()));
+    }
+
     static async getAllPage(
         programId: string,
         limit: number,

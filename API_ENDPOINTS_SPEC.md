@@ -1563,6 +1563,20 @@ Both percentages have one decimal.
   - `500` `Failed to move member forward`; `500` `This member's progress could not be loaded, so nothing was moved.` (nothing is written)
 - **Note**: The member stats `skips` log shows the entry with `by: "coach"`.
 
+### 28. Get Program Day Activity (coach)
+- **GET** `/api/programs/:id/day-activity`
+- **Auth**: Required. Caller must be a program admin (`requireProgramAdmin`; `404` unknown program, `403` `Only program admins can perform this action`).
+- **Output** (200): one entry per day that has at least one member, by `dayNumber` ascending
+```json
+{ "success": true, "data": [ { "dayNumber": 4, "current": 2, "completed": 5, "missed": 1 } ] }
+```
+- **Counts** (members only; progress resolved as on List Program Members, in each member's timezone; nothing is written):
+  - `current`: members whose current day this is. A member who has not started or has finished is on no day.
+  - `completed`: members who completed the day's workout. A day passed as rest is not counted.
+  - `missed`: members who passed the day without completing it.
+- **Errors**: `403`, `404` as above; `500` `Failed to fetch day activity`
+- **Notes**: Reads every member of the program. Former members and admins' own submissions are not counted. A member whose stored progress cannot be used is left out.
+
 ### Home/week feed
 Not a program route: `GET /api/workouts/week`, the only endpoint that merges program days into the athlete's feed. (`getWeekWorkoutsGrouped` is not routed and is not part of this contract.)
 - **Auth**: Required

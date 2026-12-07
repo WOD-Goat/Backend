@@ -10,6 +10,7 @@ import { StreakService } from '../streak/streak.service';
 import { readMembersProgress } from './progressReads';
 import { isLegacyMember } from './progressMapping';
 import { parseSkipBody } from './skip';
+import { parseMoveBody } from './move';
 import { parseResetBody } from './reset';
 import { parseStartDate } from './startDate';
 import { parseDurationDays, type ProgramRuleViolation } from './rules';
@@ -960,6 +961,69 @@ class ProgramController {
             return res.status(500).json({
                 success: false,
                 message: 'Failed to skip to day',
+                error: error instanceof Error ? error.message : String(error),
+            });
+        }
+    }
+
+    /**
+     * Coach forward move of a member (program admins only): the athlete's skip
+     * logic, logged with by: 'coach'. No notification.
+     */
+    static async moveMemberForward(req: ProgramRequest, res: Response) {
+        try {
+            const { id, userId } = req.params;
+
+            const body = parseMoveBody(req.body);
+            if (!body.ok) {
+                return res.status(400).json({ success: false, message: body.message });
+            }
+
+            const outcome = await ProgramMember.move(id, userId, body.move);
+            if (outcome.status === 'program_not_found') {
+                return res.status(404).json({ success: false, message: 'Program not found' });
+            }
+            if (outcome.status === 'not_member') {
+                return res.status(404).json({ success: false, message: 'User is not enrolled in this program' });
+            }
+            if (outcome.status === 'unresolvable') {
+                console.error(`Unresolvable progress for member ${userId} of program ${id}: ${outcome.reason}`);
+                return res.status(500).json({
+                    success: false,
+                    message: "This member's progress could not be loaded, so nothing was moved.",
+                });
+            }
+            if (outcome.status === 'rejected') {
+                const { rejection } = outcome;
+                if (rejection.status === 'not_started') {
+                    return res.status(409).json({
+                        success: false,
+                        message: "This member's program has not started yet.",
+                        code: rejection.code,
+                    });
+                }
+                return res.status(400).json({ success: false, message: rejection.message });
+            }
+            if (outcome.status === 'dry_run') {
+                const { status, ...counts } = outcome;
+                return res.status(200).json({
+                    success: true,
+                    dryRun: true,
+                    message: `Dry run: move to day ${body.move.toDay} would mark ${outcome.missedDays} workout day(s) as missed`,
+                    ...counts,
+                });
+            }
+
+            return res.status(200).json({
+                success: true,
+                message: `Moved to day ${body.move.toDay}`,
+                data: outcome.progress,
+            });
+        } catch (error) {
+            console.error('Error in moveMemberForward:', error);
+            return res.status(500).json({
+                success: false,
+                message: 'Failed to move member forward',
                 error: error instanceof Error ? error.message : String(error),
             });
         }

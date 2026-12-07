@@ -75,11 +75,12 @@ export function memberToProgressState(data: ProgramMemberProgressFields): Progre
     completedOn: { ...(data.completedOn ?? {}) },
     completedWorkoutIds: [...(data.completedWorkoutIds ?? [])],
     missedDays: [...(data.missedDays ?? [])],
-    skips: (data.skips ?? []).map(({ fromDay, toDay, at, reason }) => ({
+    skips: (data.skips ?? []).map(({ fromDay, toDay, at, reason, by }) => ({
       fromDay,
       toDay,
       at: at.toDate(),
       ...(reason !== undefined ? { reason } : {}),
+      ...(by === 'coach' ? { by } : {}),
     })),
     ...(data.resets && data.resets.length > 0
       ? {
@@ -111,11 +112,12 @@ export function progressStateToMember(state: ProgressState): StoredMemberProgres
     completedOn: { ...state.completedOn },
     completedWorkoutIds: [...state.completedWorkoutIds],
     missedDays: [...state.missedDays],
-    skips: state.skips.map(({ fromDay, toDay, at, reason }) => ({
+    skips: state.skips.map(({ fromDay, toDay, at, reason, by }) => ({
       fromDay,
       toDay,
       at: Timestamp.fromDate(at),
       ...(reason !== undefined ? { reason } : {}),
+      ...(by === 'coach' ? { by } : {}),
     })),
     ...(state.resets && state.resets.length > 0
       ? {

@@ -1202,7 +1202,7 @@ Both percentages have one decimal.
 ```
 - **Errors**: `404` `Program not found`; `403` `Not authorized to view this member`; `404` `User is not enrolled in this program`; `404` `User not found`; `500` `Failed to fetch member stats`
 - **Notes**:
-  - `data` carries the progress block (see Get Member Programs, including how reads compute it) and the `skips` log, oldest first. `reason` is omitted when not given.
+  - `data` carries the progress block (see Get Member Programs, including how reads compute it) and the `skips` log, oldest first. `reason` is omitted when not given. `by` is `"coach"` for an entry written by a coach forward move (Move Member Forward) and omitted for athlete skips.
   - `programStats` count workout days only (rest days are in neither): `totalWorkouts` = completed + missed workout days, `completedWorkouts` = completed workout days, `completionRate` = `followThroughPct` (one decimal; **`null`** when `totalWorkouts` is 0, clients show "-"). The rate cannot exceed 100.
   - `recentSubmissions` = up to 5 submitted workouts, highest `dayNumber` first. `results` items are the stored result entries plus `exerciseName`; `submittedAt` is `null` if the result doc is missing.
   - If `:userId` is a program admin (even one who also joined), the enrollment check is skipped and there is no progress: `startDate` and `currentDayNumber` are `null`, the other progress block fields and `skips` are omitted, `totalWorkouts` counts all workouts in the program, `completedWorkouts` the workouts whose `submittedBy` contains the user, and `completionRate` is their ratio (one decimal, `0` when there are no workouts).
@@ -1534,6 +1534,35 @@ Both percentages have one decimal.
   - `409` `RESET_TOO_LARGE` (body `{ success: false, message, code }`)
   - `500` `Failed to reset progress`; `500` `This member's progress could not be loaded, so nothing was reset.` (nothing is written)
 
+### 27. Move Member Forward (coach)
+- **POST** `/api/programs/:id/members/:userId/move`
+- **Auth**: Required. Caller must be a program admin (`requireProgramAdmin`; `404` unknown program, `403` `Only program admins can perform this action`). `:userId` must be a member.
+- **Input**:
+```json
+{ "toDay": 7, "reason": "Athlete trained offline", "dryRun": false }
+```
+- **Required**: `toDay`, a JSON number with an integer value (a numeric string is refused). `reason` optional string, trimmed, at most 200 characters after trimming (`400` if longer). A `null` or blank `reason` counts as not given. `dryRun` optional boolean (default `false`; `null` counts as absent; any other type is `400` `dryRun must be a boolean`).
+- **Check order**: the body is validated first (invalid body returns `400` even for an unknown program or a non-member). Then `404` (program), `403` (not an admin), `404` (not a member), `500` (unusable stored progress), `409` `NOT_STARTED`, then the `400` rules below.
+- **Rules**: the same as the athlete's Skip To Day (forward only, `toDay > currentDay` and `<= durationDays`, a finished program cannot be moved) and the same progress effect, evaluated for the member's own timezone and results:
+  - Workout days passed over that are not completed and have no result become missed; rest/gap days passed over complete as rest days; days that already have a result from the athlete complete (not missed). Completed days stay completed.
+  - Differences from the athlete skip: the move ignores the athlete's once-per-day lock (a coach can move a member who has already trained today). The landing day keeps the existing lock state exactly as in Skip To Day (still locked until `lockedUntil` when the athlete was locked, otherwise available immediately).
+  - The entry in the member's `skips` log carries `by: "coach"` (`fromDay`, `toDay` as sent, `at`, `reason` if given, `by`). Clients on 1.1.0 ignore `by` and show a normal skip. The member doc and the user-doc copy (progress fields) are written together in one transaction. No result is written or deleted, `completedWorkouts`, PRs and streaks are not changed, and **no push notification is sent**.
+- **Dry run** (`dryRun: true`): runs every check, writes nothing (not even healed days). Output (200):
+```json
+{ "success": true, "dryRun": true, "message": "Dry run: move to day 7 would mark 2 workout day(s) as missed", "fromDay": 4, "toDay": 7, "missedDays": 2, "restDaysCompleted": 1, "alreadyCompleted": 0 }
+```
+  `fromDay` is the current day, `missedDays` the number of workout days in `[fromDay, toDay - 1]` that would become missed, `restDaysCompleted` the rest/gap days in that range that would complete as rest, `alreadyCompleted` the days in that range that are or become completed (completed before, or completed from an existing result). The three counts add up to `toDay - fromDay`.
+- **Output** (200, without `dryRun`): `message` is `Moved to day <toDay as sent>`; `data` is the athlete's progress block after the move (as in Skip To Day)
+```json
+{ "success": true, "message": "Moved to day 7", "data": { "currentDayNumber": 7, "isComplete": false, "isRestDay": false, "completedDays": [1, 2, 3], "restDays": [], "missedDays": [4, 5], "nextUnlockAt": null, "progressPct": 3.6, "followThroughPct": 60.0, "missedCount": 2 } }
+```
+- **Errors**:
+  - `400` `{ "success": false, "message": "<one of below>" }` (no `code`): `toDay must be an integer`; `reason must be a string`; `reason cannot be longer than 200 characters`; `dryRun must be a boolean`; `Program is already complete`; `toDay must be greater than the current day`; `toDay cannot be greater than durationDays`
+  - `403` `Only program admins can perform this action`; `404` `Program not found`; `404` `User is not enrolled in this program`
+  - `409` `NOT_STARTED` (body `{ success: false, message, code }`): the athlete's program has not started yet
+  - `500` `Failed to move member forward`; `500` `This member's progress could not be loaded, so nothing was moved.` (nothing is written)
+- **Note**: The member stats `skips` log shows the entry with `by: "coach"`.
+
 ### Home/week feed
 Not a program route: `GET /api/workouts/week`, the only endpoint that merges program days into the athlete's feed. (`getWeekWorkoutsGrouped` is not routed and is not part of this contract.)
 - **Auth**: Required
@@ -1598,7 +1627,7 @@ Stored member fields (`programs/{id}/members/{userId}`; a subset is copied to `u
 | `completedOn` | map `dayNumber` to `YYYY-MM-DD` | completion date, used by the feed; absent for skipped and seeded rest days |
 | `completedWorkoutIds` | string[] | |
 | `missedDays` | number[] | |
-| `skips` | `{ fromDay, toDay, at, reason? }[]` | member doc only |
+| `skips` | `{ fromDay, toDay, at, reason?, by? }[]` | member doc only; `by` is `"coach"` on a coach forward move (see Move Member Forward), absent on athlete skips |
 | `resets` | `{ fromDay, toDay, at, by, reason? }[]` | member doc only; coach backward resets, see Reset Member Progress |
 | `completedAt` | date | set when the program is finished |
 | `startDate` | date | kept |

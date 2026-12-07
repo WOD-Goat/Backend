@@ -22,6 +22,8 @@ export interface SkipRecord {
   toDay: number;
   at: Date;
   reason?: string;
+  /** Set to 'coach' on a coach forward move; absent on athlete skips. */
+  by?: 'coach';
 }
 
 /** A coach's backward reset. Kept apart from skips, which are forward only. */

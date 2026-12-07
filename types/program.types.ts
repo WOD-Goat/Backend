@@ -47,6 +47,8 @@ export interface StoredSkipRecord {
   toDay: number;
   at: Timestamp;
   reason?: string;
+  /** 'coach' on a coach forward move; absent on athlete skips. */
+  by?: 'coach';
 }
 
 /** A coach's backward reset of a member, logged on the member doc only. */

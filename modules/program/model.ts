@@ -50,6 +50,7 @@ import { restoreFromArchive } from './join';
 import { localDateString, resolveTimezone } from './localDate';
 import { parseJoinStartDate, resolveStartDate, type StartDateInput } from './startDate';
 import { MAX_RESET_WRITES, applyReset, resetWriteCount, validateResetDay } from './reset';
+import { countMove, evaluateCoachMove, type MoveCounts, type MoveRequest } from './move';
 import { evaluateSkip, type SkipRejection, type SkipRequest } from './skip';
 import { ALREADY_SUBMITTED, evaluateSubmit, type SubmitRejection } from './submit';
 
@@ -62,6 +63,14 @@ export type ProgramSubmitOutcome =
 
 export type ProgramSkipOutcome =
     | { status: 'skipped'; progress: ProgressView }
+    | { status: 'rejected'; rejection: SkipRejection }
+    | { status: 'unresolvable'; reason: string }
+    | { status: 'program_not_found' }
+    | { status: 'not_member' };
+
+export type ProgramMoveOutcome =
+    | { status: 'moved'; progress: ProgressView }
+    | ({ status: 'dry_run' } & MoveCounts)
     | { status: 'rejected'; rejection: SkipRejection }
     | { status: 'unresolvable'; reason: string }
     | { status: 'program_not_found' }
@@ -1107,6 +1116,53 @@ export class ProgramMember {
         } catch (error) {
             console.error('Error skipping program days:', error);
             throw new Error('Failed to save skipped days');
+        }
+    }
+
+    /**
+     * Coach forward move, in one transaction: the athlete's skip logic with the
+     * log entry marked `by: 'coach'`. Result docs are only read. A dry run and a
+     * rejected move write nothing, except that a rejected real move saves days
+     * healed from existing results (like a rejected skip).
+     */
+    static async move(programId: string, userId: string, request: MoveRequest): Promise<ProgramMoveOutcome> {
+        try {
+            return await firestore.runTransaction<ProgramMoveOutcome>(async tx => {
+                // Taken per attempt, so a retry after midnight uses the new date.
+                const now = new Date();
+                const loaded = await loadMemberProgress(tx, { programId, userId, now });
+                if (loaded.status === 'unresolvable') {
+                    return { status: loaded.status, reason: loaded.reason };
+                }
+                if (loaded.status !== 'ok') return { status: loaded.status };
+
+                const { programRef, state, ctx, today, timezone } = loaded;
+                const decision = await evaluateCoachMove({
+                    state,
+                    ctx,
+                    move: request,
+                    today,
+                    now,
+                    findResults: (fromDay, toDay) =>
+                        findResultsInDays(tx, { programRef, userId, timezone }, fromDay, toDay),
+                });
+                if (!decision.ok) {
+                    if (!request.dryRun && loaded.healed && !loaded.isLegacy) saveMemberProgress(tx, loaded, state);
+                    return { status: 'rejected', rejection: decision.rejection };
+                }
+                if (request.dryRun) {
+                    return { status: 'dry_run', ...countMove(state, decision.state) };
+                }
+
+                saveMemberProgress(tx, loaded, decision.state);
+                return {
+                    status: 'moved',
+                    progress: toProgressView(decision.state, ctx, today, timezone, now),
+                };
+            });
+        } catch (error) {
+            console.error('Error moving program member forward:', error);
+            throw new Error('Failed to move member forward');
         }
     }
 
